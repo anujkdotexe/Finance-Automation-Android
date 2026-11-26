@@ -1,0 +1,263 @@
+package com.financeautomation.data.repository
+
+import com.financeautomation.core.constants.SheetSchemaConstants
+import com.financeautomation.core.model.Result
+import com.financeautomation.core.model.SyncState
+import com.financeautomation.core.model.TransactionStatus
+import com.financeautomation.core.utils.DateSerialUtils
+import com.financeautomation.data.local.entity.PayableEntity
+import com.financeautomation.data.local.entity.SyncQueueEntity
+import com.financeautomation.data.local.entity.TransactionEntity
+import com.financeautomation.data.remote.AccountingRequestJsonAdapter
+import com.financeautomation.data.remote.GoogleSheetsClient
+import com.financeautomation.domain.model.VoidExpenseRequest
+import com.financeautomation.domain.repository.PreferencesRepository
+import com.financeautomation.money.FakeSheetApplier
+import com.financeautomation.testutil.InMemoryInflowDao
+import com.financeautomation.testutil.InMemoryLineageDao
+import com.financeautomation.testutil.InMemoryPayableDao
+import com.financeautomation.testutil.InMemoryQueueDao
+import com.financeautomation.testutil.InMemoryTransactionDao
+import com.financeautomation.testutil.createTestAccountingSyncExecutor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.lang.reflect.Proxy
+import java.time.Instant
+import java.time.ZoneId
+
+class VoidOlderBuildRecoveryTest {
+
+    private val kolkataZone = ZoneId.of("Asia/Kolkata")
+    private val fixedInstant = Instant.parse("2026-11-22T10:00:00Z")
+    private val currentTab = "Nov26"
+    private val oldTab = "May26"
+
+    private lateinit var fakeSheet: FakeSheetApplier
+    private lateinit var sheets: GoogleSheetsClient
+    private lateinit var tDao: InMemoryTransactionDao
+    private lateinit var qDao: InMemoryQueueDao
+    private lateinit var iDao: InMemoryInflowDao
+    private lateinit var lDao: InMemoryLineageDao
+    private lateinit var pDao: InMemoryPayableDao
+    private lateinit var repo: TransactionRepositoryImpl
+
+    private val nowMillis: Long get() = fixedInstant.toEpochMilli()
+    private val fixedDateSerial: Int = DateSerialUtils.toDateSerial(nowMillis)
+    private val fixedTimeSerial: Double = DateSerialUtils.toTimeSerial(nowMillis)
+
+    @Before
+    fun setUp() {
+        com.financeautomation.core.utils.Diagnostics.clear()
+        fakeSheet = FakeSheetApplier(mutableListOf(currentTab, oldTab, "Config", "Subscriptions", "Trips"))
+        sheets = fakeSheet.client()
+        tDao = InMemoryTransactionDao()
+        qDao = InMemoryQueueDao()
+        iDao = InMemoryInflowDao()
+        lDao = InMemoryLineageDao()
+        pDao = InMemoryPayableDao()
+
+        val preferences = mutableMapOf<String, String?>()
+        preferences[PreferencesRepository.KEY_DEFAULT_ACCOUNT] = "Cash"
+        preferences["spreadsheet_id"] = "test_sheet_id"
+        preferences[PreferencesRepository.KEY_LEDGER_CONFIRMED_WORKBOOK_ID] = "test_sheet_id"
+
+        @Suppress("UNCHECKED_CAST")
+        val prefs: PreferencesRepository = Proxy.newProxyInstance(
+            PreferencesRepository::class.java.classLoader,
+            arrayOf(PreferencesRepository::class.java)
+        ) { _, method, args ->
+            when {
+                method.name == "getPreference" -> preferences[args!![0] as String]
+                method.name == "setPreference" -> { preferences[args!![0] as String] = args[1] as String?; null }
+                method.name == "getDefaultAccount" -> flowOf("Cash")
+                method.name == "getDefaultAccountSync" -> "Cash"
+                method.name == "getGoogleAccountEmailSync" -> "test@example.com"
+                method.name == "getSpreadsheetIdSync" || method.name == "getSpreadsheetIdForYearSync" -> "test_sheet_id"
+                else -> null
+            }
+        } as PreferencesRepository
+
+        repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            payableDao = pDao,
+            inflowDao = iDao,
+            lineageDao = lDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            accountingSyncExecutor = createTestAccountingSyncExecutor(
+                sheetsClient = sheets,
+                syncQueueDao = qDao,
+                lineageDao = lDao,
+                transactionDao = tDao
+            ),
+            ioDispatcher = Dispatchers.Unconfined,
+            clock = { nowMillis }
+        )
+    }
+
+    private fun setCell(tab: String, row: Int, colLetter: String, value: Any?) {
+        fakeSheet.setCell(tab, row, SheetSchemaConstants.columnIndex(colLetter) + 1, value)
+    }
+
+    @Test
+    fun olderBuildVoidWithoutPriorState_restoresFromSheetValuesWhenBlocked() = runBlocking {
+        val txnId = "legacy_txn_1"
+        val payId = "legacy_pay_1"
+
+        // On sheet: live friend-paid transaction and debt
+        setCell(currentTab, 4, "D", "Dinner with Bob")
+        setCell(currentTab, 4, "G", 600.0)
+        setCell(currentTab, 4, "I", 600.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_PAYABLE_WHAT_FOR, "Dinner with Bob")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_PAYABLE_AMOUNT_I_OWE, 300.0) // reduced debt triggers block
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_PAYABLE_STATUS, "Pending")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_PAYABLE_UUID, payId)
+
+        // In Room: user tried to void, so locally it was set to VOID, but payload has prior = null (older build)
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "Cash", merchant = "[Void] Dinner with Bob", tripTag = "", category = "Food",
+            totalAmount = 600.0, companions = "Personal", myShare = 600.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+        pDao.upsert(PayableEntity(
+            uuid = payId, dateIncurredSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            paidBy = "Bob", whatFor = "[Void] Dinner with Bob", amountIOwe = 0.0, dateRepaidSerial = null,
+            repaymentStatus = "Void", tabName = currentTab, sheetRowIndex = 4
+        ))
+
+        // Queue void request without prior state (as sent by older builds)
+        val req = VoidExpenseRequest(
+            id = txnId,
+            deleteSheetRow = false,
+            linkedPayableId = payId,
+            prior = null
+        )
+        qDao.insert(SyncQueueEntity(
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req)
+        ))
+
+        // Sync runs: void is blocked because debt was reduced on sheet
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // Queue item was removed
+        assertTrue(qDao.getAllQueueFlow().first().isEmpty())
+
+        // Phone must NOT stay void! It must return to the sheet's values
+        val restoredTxn = tDao.getById(txnId)
+        assertEquals("Dinner with Bob", restoredTxn?.merchant)
+        assertEquals("Personal", restoredTxn?.status)
+        assertEquals(SyncState.SYNCED.name, restoredTxn?.syncState)
+
+        val restoredPay = pDao.getByUuid(payId)
+        assertEquals("Dinner with Bob", restoredPay?.whatFor)
+        assertEquals(300.0, restoredPay?.amountIOwe ?: 0.0, 0.01)
+        assertEquals("Pending", restoredPay?.repaymentStatus)
+    }
+
+    @Test
+    fun olderBuildVoidWithoutPriorState_restoresFromSheetValuesWhenPermanentlyFailed() = runBlocking {
+        val txnId = "legacy_txn_failed"
+
+        // On sheet: live transaction
+        setCell(currentTab, 4, "D", "Supermarket")
+        setCell(currentTab, 4, "G", 1500.0)
+        setCell(currentTab, 4, "I", 1500.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        // In Room: locally set to VOID
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "Cash", merchant = "[Void] Supermarket", tripTag = "", category = "Groceries",
+            totalAmount = 1500.0, companions = "Personal", myShare = 1500.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+
+        // Value write fails with 400 (permanent error)
+        fakeSheet.forceValueWriteStatus = 400
+
+        val req = VoidExpenseRequest(
+            id = txnId,
+            deleteSheetRow = false,
+            linkedPayableId = null,
+            prior = null
+        )
+        qDao.insert(SyncQueueEntity(
+            id = 10,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req)
+        ))
+
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // The transaction in Room should be restored to sheet values
+        val txn = tDao.getById(txnId)
+        assertEquals("Supermarket", txn?.merchant)
+        assertEquals("Personal", txn?.status)
+    }
+
+    @Test
+    fun olderBuildVoidInOlderMonthOutsideReconcileWindow_restoresFromSheet() = runBlocking {
+        val txnId = "may_txn_outside_window"
+        val mayMillis = Instant.parse("2026-05-15T10:00:00Z").toEpochMilli()
+        val mayDateSerial = DateSerialUtils.toDateSerial(mayMillis)
+        val mayTimeSerial = DateSerialUtils.toTimeSerial(mayMillis)
+
+        // In older month tab "May26":
+        setCell(oldTab, 5, "D", "Summer Vacation Hotel")
+        setCell(oldTab, 5, "G", 4500.0)
+        setCell(oldTab, 5, "I", 4500.0)
+        setCell(oldTab, 5, "J", 0.0)
+        setCell(oldTab, 5, "K", "Personal")
+        setCell(oldTab, 5, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        // In Room: locally marked void
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = mayMillis, dateSerial = mayDateSerial, timeSerial = mayTimeSerial,
+            account = "Cash", merchant = "[Void] Summer Vacation Hotel", tripTag = "", category = "Travel",
+            totalAmount = 4500.0, companions = "Personal", myShare = 4500.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 5
+        ))
+
+        val payId = "may_pay_1"
+        setCell(oldTab, 5, SheetSchemaConstants.COL_LETTER_PAYABLE_WHAT_FOR, "Summer Vacation Hotel")
+        setCell(oldTab, 5, SheetSchemaConstants.COL_LETTER_PAYABLE_AMOUNT_I_OWE, 2000.0) // reduced debt blocks void
+        setCell(oldTab, 5, SheetSchemaConstants.COL_LETTER_PAYABLE_STATUS, "Pending")
+        setCell(oldTab, 5, SheetSchemaConstants.COL_LETTER_PAYABLE_UUID, payId)
+
+        val reqBlocked = VoidExpenseRequest(
+            id = txnId,
+            deleteSheetRow = false,
+            linkedPayableId = payId,
+            prior = null
+        )
+        qDao.insert(SyncQueueEntity(
+            id = 21,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(reqBlocked)
+        ))
+
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val restored = tDao.getById(txnId)
+        assertEquals("Summer Vacation Hotel", restored?.merchant)
+        assertEquals("Personal", restored?.status)
+    }
+}
