@@ -33,6 +33,7 @@ import com.financeautomation.domain.usecase.StoredPlanReplay
 import com.financeautomation.domain.usecase.VoidTransactionUseCase
 import com.financeautomation.domain.usecase.YearCloseUseCase
 import com.financeautomation.domain.utils.AccountingUtils
+import com.financeautomation.domain.utils.Tolerances
 import java.util.Locale
 import java.util.UUID
 
@@ -510,6 +511,7 @@ open class AccountingSyncExecutor(
 
         var plan = planRepayment(req, tabName, mapPayablesFromSnapshot(snapshot))
         var nextSnapshot: LedgerWorkbookSnapshot? = null
+        var sourceSpreadsheetId: String? = null
         if (plan.edits.isEmpty() && plan.appends.isEmpty()) {
             val next = repaymentInNextWorkbook(req, dateSerial)
             if (next is Result.Error) return Result.Error(next.exception)
@@ -517,10 +519,28 @@ open class AccountingSyncExecutor(
                 ?: return Result.Error(com.financeautomation.core.utils.NoOpenDebtException())
             plan = found.first
             nextSnapshot = found.second
+        } else if (plan.excess > Tolerances.MONEY_LEFT) {
+            val excessReq = req.copy(amount = plan.excess, explicitRef = null)
+            val next = repaymentInNextWorkbook(excessReq, dateSerial)
+            if (next is Result.Error) return Result.Error(next.exception)
+            val found = (next as Result.Success).data
+            if (found != null) {
+                val (nextPlan, nextSnap) = found
+                nextSnapshot = nextSnap
+                val combinedEdits = plan.edits + nextPlan.edits
+                val combinedAppends = nextPlan.appends
+                plan = plan.copy(
+                    edits = combinedEdits,
+                    appends = combinedAppends,
+                    excess = nextPlan.excess,
+                    workbookId = nextPlan.workbookId
+                )
+                sourceSpreadsheetId = spreadsheetId
+            }
         }
         resolveSyncQueueDao().updatePlanJson(item.id, AccountingPlanJsonAdapter.toJson(plan))
 
-        val applied = applyAccountingPlan(plan.workbookId ?: spreadsheetId, plan)
+        val applied = applyAccountingPlan(plan.workbookId ?: spreadsheetId, plan, sourceSpreadsheetId = sourceSpreadsheetId)
         if (applied is Result.Success && nextSnapshot != null) {
             // The local debts of both workbooks follow: the old rows are carried and the copies now hold the debt
             alignLocalAfterReplay(
@@ -563,9 +583,7 @@ open class AccountingSyncExecutor(
         paidSerial: Int
     ): Result<Pair<AccountingPlan, LedgerWorkbookSnapshot>?> {
         val nextYear = DateSerialUtils.fromDateSerial(paidSerial).year + 1
-        val currentYear = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.of("Asia/Kolkata")).year
-        val provider = nextWorkbookIdProvider
-        if (nextYear > currentYear || provider == null) return Result.Success(null)
+        val provider = nextWorkbookIdProvider ?: return Result.Success(null)
 
         val workbookId = try {
             provider(nextYear)
@@ -607,8 +625,9 @@ open class AccountingSyncExecutor(
      */
     suspend fun replayStoredPlan(itemId: Long, spreadsheetId: String, plan: AccountingPlan): Result<Unit> {
         val targetId = plan.workbookId ?: spreadsheetId
+        val sourceId = if (plan.workbookId != null && plan.workbookId != spreadsheetId) spreadsheetId else null
         // Without edits there is nothing another change could have moved
-        if (plan.edits.isEmpty()) return applyAccountingPlan(targetId, plan)
+        if (plan.edits.isEmpty()) return applyAccountingPlan(targetId, plan, sourceSpreadsheetId = sourceId)
 
         val snapRes = googleSheetsClient.readLedgerSnapshot(targetId)
         if (snapRes is Result.Error) return Result.Error(snapRes.exception)
@@ -616,8 +635,20 @@ open class AccountingSyncExecutor(
         if (!snapshot.isComplete) {
             return Result.Error(java.io.IOException("The sheet read was incomplete; the saved entry was not sent"))
         }
-        val debits = snapshot.monthTabs.flatMap { month -> month.debits.map { it.toChainRow(month.tabName) } }
-        val payables = snapshot.monthTabs.flatMap { month -> month.payables.map { it.toChainRow(month.tabName) } }
+
+        val sourceSnapshot: LedgerWorkbookSnapshot? = if (sourceId != null) {
+            val sRes = googleSheetsClient.readLedgerSnapshot(sourceId)
+            if (sRes is Result.Error) return Result.Error(sRes.exception)
+            val sData = (sRes as Result.Success).data
+            if (!sData.isComplete) {
+                return Result.Error(java.io.IOException("The source sheet read was incomplete; the saved entry was not sent"))
+            }
+            sData
+        } else null
+
+        val allMonthTabs = if (sourceSnapshot != null) sourceSnapshot.monthTabs + snapshot.monthTabs else snapshot.monthTabs
+        val debits = allMonthTabs.flatMap { month -> month.debits.map { it.toChainRow(month.tabName) } }
+        val payables = allMonthTabs.flatMap { month -> month.payables.map { it.toChainRow(month.tabName) } }
 
         return when (val outcome = StoredPlanReplay.check(plan, debits, payables)) {
             StoredPlanReplay.Outcome.Unprovable ->
@@ -631,7 +662,7 @@ open class AccountingSyncExecutor(
                     return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
                 }
                 applyPlanToLocalDatabase(outcome.local)
-                alignLocalAfterReplay(snapshot, outcome.local, emptyList())
+                alignLocalAfterReplay(snapshot.copy(monthTabs = allMonthTabs), outcome.local, emptyList())
                 Result.Success(Unit)
             }
             is StoredPlanReplay.Outcome.Send -> {
@@ -641,8 +672,8 @@ open class AccountingSyncExecutor(
                 }
                 // A row that has since been moved to another month is not added a second time
                 val unsent = outcome.plan.appends.filterNot { isInSnapshot(snapshot, it) }
-                val written = applyAccountingPlan(targetId, outcome.plan.copy(appends = unsent))
-                if (written is Result.Success) alignLocalAfterReplay(snapshot, outcome.plan, outcome.movedFrom)
+                val written = applyAccountingPlan(targetId, outcome.plan.copy(appends = unsent), sourceSpreadsheetId = sourceId)
+                if (written is Result.Success) alignLocalAfterReplay(snapshot.copy(monthTabs = allMonthTabs), outcome.plan, outcome.movedFrom)
                 written
             }
         }
@@ -1112,9 +1143,16 @@ open class AccountingSyncExecutor(
 
         // Edits second (partitioned by spreadsheet if cross-workbook rollover)
         if (plan.edits.isNotEmpty()) {
+            val targetYear = plan.appends.firstOrNull()?.let { parseMonthKey(it.tab)?.let { k -> k / 12 } }
+                ?: plan.edits.mapNotNull { parseMonthKey(it.tab)?.let { k -> k / 12 } }.maxOrNull()
             val editsByTarget = plan.edits.groupBy { edit ->
                 if (sourceSpreadsheetId != null && sourceSpreadsheetId != spreadsheetId) {
-                    sourceSpreadsheetId
+                    val editYear = parseMonthKey(edit.tab)?.let { it / 12 }
+                    if (editYear != null && targetYear != null && editYear < targetYear) {
+                        sourceSpreadsheetId
+                    } else {
+                        spreadsheetId
+                    }
                 } else {
                     spreadsheetId
                 }
