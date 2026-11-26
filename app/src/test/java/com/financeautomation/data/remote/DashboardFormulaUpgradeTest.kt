@@ -56,6 +56,8 @@ class DashboardFormulaUpgradeTest {
         PreferencesRepository.keyLastWorkbookVerifiedDate(2026) to LocalDate.now(clock).toString()
     )
 
+    private lateinit var regenerate: RegenerateDashboardUseCase
+
     private val resolver: WorkbookResolver = run {
         val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
             val request = chain.request()
@@ -110,7 +112,8 @@ class DashboardFormulaUpgradeTest {
             googleDriveClient = GoogleDriveClient(http, tokens),
             googleSheetsClient = sheets,
             preferencesRepository = prefs,
-            regenerateDashboardUseCase = RegenerateDashboardUseCase(gateway, prefs, accounts, categories, Dispatchers.Unconfined),
+            regenerateDashboardUseCase = RegenerateDashboardUseCase(gateway, prefs, accounts, categories, Dispatchers.Unconfined)
+                .also { regenerate = it },
             ioDispatcher = Dispatchers.Unconfined,
             clock = clock
         )
@@ -220,6 +223,19 @@ class DashboardFormulaUpgradeTest {
 
         assertNull(preferences[version])
         tripReadStatus = 200
+        assertTriedAgainInFull()
+    }
+
+    @Test
+    fun aLaterRewriteThatFailsIsMadeAgainByTheUpgrade() = runBlocking {
+        hasTripsTab = true
+        preferences[version] = RegenerateDashboardUseCase.FORMULA_VERSION.toString()
+        statusOfWrite[2] = 500
+
+        assertTrue(regenerate("test_sheet_id") is Result.Error)
+
+        assertNull(preferences[version])
+        statusOfWrite.clear()
         assertTriedAgainInFull()
     }
 

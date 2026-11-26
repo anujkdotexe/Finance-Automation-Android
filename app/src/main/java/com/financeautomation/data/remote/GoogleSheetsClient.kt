@@ -2299,6 +2299,45 @@ open class GoogleSheetsClient(
     }
 
     /**
+     * Gives the data rows of every month tab the formats a new tab has, so rows written without them show dates,
+     * amounts and text as the others do. Only formats are sent, never values. A tab whose header row shows neither
+     * known layout is left alone. Returns how many tabs were formatted.
+     */
+    open suspend fun applyMonthTabRowFormats(spreadsheetId: String): Result<Int> = withContext(Dispatchers.IO) {
+        val tabsResult = getSheetTabsDetailed(spreadsheetId)
+        if (tabsResult is Result.Error) return@withContext Result.Error(tabsResult.exception)
+        val monthTabs = (tabsResult as Result.Success).data.filterKeys { MONTH_TAB_REGEX.matches(it) }
+
+        val requests = mutableListOf<Map<String, Any?>>()
+        var formatted = 0
+        for ((title, tab) in monthTabs) {
+            val header = getRangeValuesRaw(spreadsheetId, "'$title'!L3:N3")
+            if (header is Result.Error) return@withContext Result.Error(header.exception)
+            val cells = (header as Result.Success).data.firstOrNull().orEmpty()
+            fun cell(index: Int): String = cells.getOrNull(index)?.toString()?.trim().orEmpty()
+            fun startsInflows(text: String) = text.equals("Date", ignoreCase = true) || text.contains("Inflow", ignoreCase = true)
+
+            val l3 = cell(0)
+            val m3 = cell(1)
+            val hasNoteColumn = when {
+                l3.equals("Note", ignoreCase = true) -> true
+                (m3.isEmpty() || m3.equals("Spacer 1", ignoreCase = true)) && startsInflows(cell(2)) -> true
+                l3.isEmpty() && startsInflows(m3) -> false
+                else -> continue
+            }
+            requests.addAll(
+                SheetProvisioner.buildMonthRowFormatRequests(tab.sheetId, endRow = tab.rowCount, hasNoteColumn = hasNoteColumn)
+            )
+            formatted++
+        }
+        if (requests.isEmpty()) return@withContext Result.Success(0)
+        when (val written = batchUpdate(spreadsheetId, requests)) {
+            is Result.Error -> Result.Error(written.exception)
+            else -> Result.Success(formatted)
+        }
+    }
+
+    /**
      * Hides the 'Template' tab if it exists in [spreadsheetId].
      * Idempotent: safe to run multiple times, never deletes user data.
      */
