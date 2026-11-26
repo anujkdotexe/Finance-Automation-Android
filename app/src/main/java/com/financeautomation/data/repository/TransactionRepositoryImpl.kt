@@ -2867,7 +2867,11 @@ class TransactionRepositoryImpl(
             var manyMissing = false
 
             val remotePayables = mutableListOf<PayableEntity>()
-            val queuedIds = resolveSyncQueueDao().getAllQueueFlow().first().map { it.transactionId }.toSet()
+            val allQueued = resolveSyncQueueDao().getAllQueueFlow().first()
+            val queuedIds = allQueued
+                .filterNot { it.status == SyncQueueEntity.STATUS_FAILED && isRefusedEdit(it) }
+                .map { it.transactionId }
+                .toSet()
 
             runInDbTransaction {
                 for (month in snapshot.monthTabs) {
@@ -2883,7 +2887,9 @@ class TransactionRepositoryImpl(
 
                         if (localTxn != null) seenLocalIds.add(localTxn.id)
 
-                        // A change this device has not delivered yet is newer than the sheet: never overwrite it
+                        // A change this device has not delivered yet is newer than the sheet: never overwrite it.
+                        // A refused failed edit has already completed refusal handling and is not waiting to be delivered,
+                        // so subsequent sheet updates can be received without losing the failed card or resending it.
                         if (localTxn != null) {
                             val valuesDiffer = localTxn.totalAmount != sheetDebit.totalAmount ||
                                 localTxn.merchant != sheetDebit.description ||
@@ -2892,7 +2898,9 @@ class TransactionRepositoryImpl(
                                 localTxn.owedToMe != sheetDebit.owedToMe ||
                                 localTxn.status != sheetDebit.status ||
                                 localTxn.companions != sheetDebit.companions
-                            val unsyncedEdit = localTxn.syncState == SyncState.PENDING.name && valuesDiffer
+                            val isRefusedOnly = allQueued.any { it.transactionId == localTxn.id && isRefusedEdit(it) } &&
+                                allQueued.none { it.transactionId == localTxn.id && it.status != SyncQueueEntity.STATUS_FAILED }
+                            val unsyncedEdit = localTxn.syncState == SyncState.PENDING.name && valuesDiffer && !isRefusedOnly
                             if (localTxn.id in queuedIds || unsyncedEdit) continue
                         }
 
