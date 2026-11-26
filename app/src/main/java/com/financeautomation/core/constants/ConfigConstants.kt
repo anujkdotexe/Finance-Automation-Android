@@ -60,7 +60,30 @@ object ConfigConstants {
         "crash_reports_enabled",
         "usage_counts_enabled",
         "key_workbook_requeue_pending_year",
-        "key_workbook_replaced_notice_pending"
+        "key_workbook_replaced_notice_pending",
+        "key_spreadsheet_title",
+        "key_ledger_confirmed_workbook_id",
+        "key_sheet_pruned_pending_count",
+        "key_sheet_many_missing_flag",
+        "key_carry_done_month",
+        "key_carry_year_opened",
+        "key_void_blocked_notice",
+        "key_last_run_version_code",
+        "ledger_owner_email",
+        "last_signed_in_email"
+    )
+
+    /** Device state kept under one key per workbook, year or entry: what this device has seen or already done. */
+    private val LOCAL_ONLY_PREF_PREFIXES: List<String> = listOf(
+        "key_spreadsheet_id",
+        "spreadsheet_id",
+        "pref_spreadsheet_id",
+        "key_dashboard_formula_version_",
+        "config_pull_pending_",
+        "last_workbook_verified_date_",
+        "inflow_settled_debts_",
+        "trip_base_hash_",
+        "sub_base_hash_"
     )
 
     /**
@@ -80,9 +103,6 @@ object ConfigConstants {
     }
 
     fun isLocalOnlyPref(key: String): Boolean {
-        return key in LOCAL_ONLY_PREF_KEYS ||
-                key.startsWith("key_spreadsheet_id") ||
-                key.startsWith("spreadsheet_id") ||
-                key.startsWith("pref_spreadsheet_id")
+        return key in LOCAL_ONLY_PREF_KEYS || LOCAL_ONLY_PREF_PREFIXES.any { key.startsWith(it) }
     }
 }
