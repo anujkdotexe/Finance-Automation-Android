@@ -364,6 +364,8 @@
     <string name="sync_not_connected">Not connected</string>
     <string name="sync_open_in_sheets">Open in Sheets</string>
     <string name="sync_last_sync">Last sync</string>
+    <string name="sync_not_synced_yet">Not synced yet</string>
+    <string name="sync_synced_just_now">Synced just now</string>
     <string name="sync_btn_sync_now">Sync now</string>
     <string name="sync_btn_backup_now">Back up now</string>
     <string name="sync_btn_check_all_months">Check all months</string>

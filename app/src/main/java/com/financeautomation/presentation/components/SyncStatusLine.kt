@@ -29,6 +29,27 @@ import com.financeautomation.presentation.theme.FinanceShapes
 import com.financeautomation.presentation.theme.FinanceTheme
 
 /**
+ * Resolves the relative wording for the last sync time.
+ * - null or non-positive: "Not synced yet"
+ * - < 1 min: "Synced just now"
+ * - < 60 min: "Synced {m}m ago"
+ * - < 24 hours: "Synced {h}h ago"
+ * - >= 24 hours: "Synced {d}d ago"
+ */
+fun formatLastSyncWording(lastSyncTimestamp: Long?, nowMillis: Long = System.currentTimeMillis()): String {
+    if (lastSyncTimestamp == null || lastSyncTimestamp <= 0L) {
+        return "Not synced yet"
+    }
+    val elapsed = nowMillis - lastSyncTimestamp
+    return when {
+        elapsed < 60_000L -> "Synced just now"
+        elapsed < 3_600_000L -> "Synced ${elapsed / 60_000L}m ago"
+        elapsed < 86_400_000L -> "Synced ${elapsed / 3_600_000L}h ago"
+        else -> "Synced ${elapsed / 86_400_000L}d ago"
+    }
+}
+
+/**
  * Standard single-line quiet sync status indicator.
  * Typography: 12sp Medium.
  * States:
@@ -45,7 +66,9 @@ fun SyncStatusLine(
     failedCount: Int = 0,
     isSyncing: Boolean = false,
     isOffline: Boolean = false,
-    lastSyncedText: String = "Synced just now",
+    lastSyncTimestamp: Long? = null,
+    lastSyncedText: String? = null,
+    nowMillis: Long = System.currentTimeMillis(),
     onFailedClick: () -> Unit = {},
     onClick: (() -> Unit)? = null
 ) {
@@ -81,11 +104,12 @@ fun SyncStatusLine(
             }
         }
     } else {
+        val resolvedLastSync = lastSyncedText ?: formatLastSyncWording(lastSyncTimestamp, nowMillis)
         val statusText = when {
             isOffline -> if (waitingCount > 0) "Offline, $waitingCount waiting to sync" else "Offline"
             waitingCount > 0 -> "$waitingCount waiting to sync"
             isSyncing -> "Syncing..."
-            else -> lastSyncedText
+            else -> resolvedLastSync
         }
 
         Row(

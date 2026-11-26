@@ -268,6 +268,21 @@ interface PreferencesRepository {
      */
     fun getWorkbookReplacedNoticePending(): Flow<Boolean> = kotlinx.coroutines.flow.flowOf(false)
 
+    /**
+     * Observes the epoch millis of the last successful sync with Google Sheets.
+     */
+    fun getLastSyncTimestamp(): Flow<Long?> = kotlinx.coroutines.flow.flowOf(null)
+
+    /**
+     * Retrieves the epoch millis of the last successful sync synchronously.
+     */
+    suspend fun getLastSyncTimestampSync(): Long? = null
+
+    /**
+     * Updates the epoch millis of the last successful sync.
+     */
+    suspend fun setLastSyncTimestamp(timestamp: Long) {}
+
     /** Set of package IDs that have been explicitly disabled by the user in capture settings. */
     suspend fun getDisabledPackages(): Set<String> =
         getPreference(KEY_DISABLED_PACKAGES)?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
@@ -289,6 +304,7 @@ interface PreferencesRepository {
     companion object {
         const val KEY_DISABLED_PACKAGES: String = "disabled_packages"
         const val KEY_USER_WATCHED_PACKAGES: String = "user_watched_packages"
+        const val KEY_LAST_SYNC_TIMESTAMP: String = "key_last_sync_timestamp"
         const val KEY_WORKBOOK_REPLACED_NOTICE_PENDING: String = "key_workbook_replaced_notice_pending"
         const val KEY_WORKBOOK_REQUEUE_PENDING_YEAR: String = "key_workbook_requeue_pending_year"
         /** Id of the workbook that last acknowledged this device's synced rows; reconcile prunes only against it. */

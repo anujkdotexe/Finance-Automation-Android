@@ -269,6 +269,7 @@ fun TransactionsContent(
             waitingCount = state.waitingCount,
             failedCount = state.failedCount,
             isSyncing = state.isSyncing,
+            lastSyncTimestamp = state.lastSyncTimestamp,
             modifier = Modifier.padding(top = FinanceTheme.spacing.s),
             onFailedClick = onNavigateToNeedsReview,
             onClick = onNavigateToSync

@@ -2766,6 +2766,7 @@ class TransactionRepositoryImpl(
                 Result.Error(com.financeautomation.data.remote.GoogleSheetsException("Transport failure occurred during synchronization; scheduled for exponential backoff retry"))
             } else {
                 reconcileIfDue(userInitiated, queueHadWork = syncedCount > 0)
+                preferencesRepository?.setLastSyncTimestamp(clock())
                 Result.Success(syncedCount)
             }
         } catch (e: CancellationException) {
@@ -3061,6 +3062,7 @@ class TransactionRepositoryImpl(
             prunedCount = prune.pruned
             manyMissing = prune.manyMissing
 
+            preferencesRepository?.setLastSyncTimestamp(clock())
             Result.Success(ReconcileOutcome(reconciledCount, prunedCount, manyMissing))
         } catch (e: Exception) {
             if (e is CancellationException) throw e
