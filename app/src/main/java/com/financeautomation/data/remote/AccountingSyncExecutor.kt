@@ -626,14 +626,29 @@ open class AccountingSyncExecutor(
     suspend fun replayStoredPlan(itemId: Long, spreadsheetId: String, plan: AccountingPlan): Result<Unit> {
         val targetId = plan.workbookId ?: spreadsheetId
         val sourceId = if (plan.workbookId != null && plan.workbookId != spreadsheetId) spreadsheetId else null
-        // Without edits there is nothing another change could have moved
-        if (plan.edits.isEmpty()) return applyAccountingPlan(targetId, plan, sourceSpreadsheetId = sourceId)
-
         val snapRes = googleSheetsClient.readLedgerSnapshot(targetId)
         if (snapRes is Result.Error) return Result.Error(snapRes.exception)
         val snapshot = (snapRes as Result.Success).data
         if (!snapshot.isComplete) {
             return Result.Error(java.io.IOException("The sheet read was incomplete; the saved entry was not sent"))
+        }
+
+        // A saved plan with no edits: check if its appends are already on the sheet in any month tab
+        if (plan.edits.isEmpty()) {
+            val allPresent = allAppendsOnSheet(targetId, snapshot, plan.appends)
+            if (allPresent is Result.Error) return Result.Error(allPresent.exception)
+            if ((allPresent as Result.Success).data) {
+                applyPlanToLocalDatabase(plan)
+                alignLocalAfterReplay(snapshot, plan, emptyList())
+                return Result.Success(Unit)
+            }
+            val unsent = plan.appends.filterNot { isInSnapshot(snapshot, it) }
+            val written = applyAccountingPlan(targetId, plan.copy(appends = unsent), sourceSpreadsheetId = sourceId)
+            if (written is Result.Success) {
+                applyPlanToLocalDatabase(plan)
+                alignLocalAfterReplay(snapshot, plan, emptyList())
+            }
+            return written
         }
 
         val sourceSnapshot: LedgerWorkbookSnapshot? = if (sourceId != null) {
@@ -1118,16 +1133,22 @@ open class AccountingSyncExecutor(
                 TableType.INFLOW -> SheetSchemaConstants.COL_LETTER_INFLOW_UUID to SheetSchemaConstants.COL_LETTER_INFLOW_UUID_V1
                 TableType.PAYABLE -> SheetSchemaConstants.COL_LETTER_PAYABLE_UUID to SheetSchemaConstants.COL_LETTER_PAYABLE_UUID_V1
             }
-            val existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuid, append.uuid)
-                .let { res ->
-                    if (res is Result.Success && res.data == null) {
-                        googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuidV1, append.uuid)
-                    } else res
-                }
-            if (existingCheck is Result.Success && existingCheck.data != null) {
+            var existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuid, append.uuid)
+            // A tab of the older layout can end before the newer id column
+            val columnIsBeyondTheTab = existingCheck is Result.Error &&
+                existingCheck.exception.message?.contains("exceeds grid limits", ignoreCase = true) == true
+            if (columnIsBeyondTheTab || (existingCheck is Result.Success && existingCheck.data == null)) {
+                existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuidV1, append.uuid)
+            }
+            if (existingCheck is Result.Error) {
+                val error = existingCheck.exception
+                return Result.Error(
+                    if (error is MalformedResponseException) java.io.IOException("The id read was incomplete", error)
+                    else error
+                )
+            }
+            if ((existingCheck as Result.Success).data != null) {
                 continue
-            } else if (existingCheck is Result.Error) {
-                return Result.Error(existingCheck.exception)
             }
 
             val appendRes = when (append.table) {
