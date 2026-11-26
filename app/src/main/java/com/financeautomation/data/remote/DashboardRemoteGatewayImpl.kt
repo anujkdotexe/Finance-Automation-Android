@@ -1,5 +1,6 @@
 package com.financeautomation.data.remote
 
+import com.financeautomation.core.constants.SheetSchemaConstants
 import com.financeautomation.core.model.Result
 import com.financeautomation.core.utils.Diagnostics
 import com.financeautomation.domain.model.Category
@@ -45,14 +46,33 @@ class DashboardRemoteGatewayImpl(
                 year = resolvedYear
             )
 
-            if (dashboardRequests.isEmpty()) {
-                return@withContext Result.Success(Unit)
+            if (dashboardRequests.isNotEmpty()) {
+                val written = googleSheetsClient.batchUpdate(spreadsheetId, dashboardRequests)
+                if (written is Result.Error) return@withContext written
             }
 
-            googleSheetsClient.batchUpdate(spreadsheetId, dashboardRequests)
+            refreshTripFormulas(spreadsheetId, sheetProperties, resolvedYear)
         } catch (e: Exception) {
             Result.Error(e)
         }
+    }
+
+    /**
+     * Gives the trip rows the sheet already holds the current formulas. Only the formula columns are written, row by
+     * row where each trip is now, so a trip this device has not pulled keeps its name, dates and status.
+     */
+    private suspend fun refreshTripFormulas(
+        spreadsheetId: String,
+        sheetProperties: Map<String, Int>,
+        year: Int
+    ): Result<Unit> {
+        val tripsSheetId = sheetProperties[SheetSchemaConstants.TRIPS_TAB_NAME] ?: return Result.Success(Unit)
+        val read = googleSheetsClient.readTripsTab(spreadsheetId)
+        if (read is Result.Error) return Result.Error(read.exception)
+        val requests = (read as Result.Success).data.map { trip ->
+            SheetProvisioner.buildTripFormulaRequest(tripsSheetId, trip.rowNumber, year)
+        }
+        return if (requests.isEmpty()) Result.Success(Unit) else googleSheetsClient.batchUpdate(spreadsheetId, requests)
     }
 
     private fun fetchSheetProperties(spreadsheetId: String): Map<String, Int>? {

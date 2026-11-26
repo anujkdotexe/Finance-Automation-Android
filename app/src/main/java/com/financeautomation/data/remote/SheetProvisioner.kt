@@ -2702,6 +2702,31 @@ object SheetProvisioner {
         )
     }
 
+    /** The four formula cells (days, total paid, my share, owed to me) of one trip row. Writes no other cell. */
+    fun buildTripFormulaRequest(sheetId: Int, row1BasedIndex: Int, year: Int): Map<String, Any?> {
+        val formulas = listOf(
+            DashboardFormulaBuilder.buildTripDaysFormula(row1BasedIndex),
+            DashboardFormulaBuilder.buildTripTotalPaidFormula(year, row1BasedIndex),
+            DashboardFormulaBuilder.buildTripMyShareFormula(year, row1BasedIndex),
+            DashboardFormulaBuilder.buildTripOwedToMeFormula(year, row1BasedIndex)
+        )
+        return mapOf(
+            "updateCells" to mapOf(
+                "range" to mapOf(
+                    "sheetId" to sheetId,
+                    "startRowIndex" to row1BasedIndex - 1,
+                    "endRowIndex" to row1BasedIndex,
+                    "startColumnIndex" to SheetSchemaConstants.COL_INDEX_TRIP_DAYS,
+                    "endColumnIndex" to SheetSchemaConstants.COL_INDEX_TRIP_OWED_TO_ME + 1
+                ),
+                "rows" to listOf(
+                    mapOf("values" to formulas.map { mapOf("userEnteredValue" to mapOf("formulaValue" to it)) })
+                ),
+                "fields" to "userEnteredValue"
+            )
+        )
+    }
+
     fun buildTripsRequests(
         sheetId: Int,
         rowCount: Int = 200,
