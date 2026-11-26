@@ -48,6 +48,10 @@ class DashboardFormulaUpgradeTest {
     private val clock = MovableClock(Instant.parse("2026-11-20T06:00:00Z"), zone)
     private val posts = mutableListOf<String>()
     private var writeStatus = 200
+    private var hasTripsTab = false
+    private var tripReadStatus = 200
+    /** The status of each write by its order, from 1; writes not listed answer [writeStatus]. */
+    private val statusOfWrite = mutableMapOf<Int, Int>()
     private val preferences = mutableMapOf<String, String?>(
         PreferencesRepository.keyLastWorkbookVerifiedDate(2026) to LocalDate.now(clock).toString()
     )
@@ -56,13 +60,18 @@ class DashboardFormulaUpgradeTest {
         val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
             val request = chain.request()
             var code = 200
-            val body = if (request.method == "GET") {
-                """{"sheets":[{"properties":{"sheetId":7,"title":"Dashboard"}},{"properties":{"sheetId":8,"title":"Nov26"}}]}"""
+            val body = if (request.method == "GET" && request.url.toString().contains("/values/")) {
+                // Two trips with a blank row between them; the second was typed on the sheet and has no id yet
+                code = tripReadStatus
+                """{"values":[["Goa","46300","","Active","","","","","0","","trip_one"],[],["Hampi","","","Active"]]}"""
+            } else if (request.method == "GET") {
+                val trips = if (hasTripsTab) """,{"properties":{"sheetId":9,"title":"Trips"}}""" else ""
+                """{"sheets":[{"properties":{"sheetId":7,"title":"Dashboard"}},{"properties":{"sheetId":8,"title":"Nov26"}}$trips]}"""
             } else {
                 val buffer = Buffer()
                 request.body?.writeTo(buffer)
                 posts.add(buffer.readUtf8())
-                code = writeStatus
+                code = statusOfWrite[posts.size] ?: writeStatus
                 """{"replies":[]}"""
             }
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("scripted")
@@ -145,6 +154,73 @@ class DashboardFormulaUpgradeTest {
         clock.now = clock.now.plusMillis(WorkbookResolver.FORMULA_UPGRADE_RETRY_MS + 1)
         resolver.resolveForYear(2026)
         assertEquals("an upgraded workbook is not written again", 1, posts.size)
+    }
+
+    @Test
+    fun aWorkbookMarkedByTheEarlierVersionGetsTheTripFormulasAndNoOtherTripCell() = runBlocking {
+        hasTripsTab = true
+        preferences[version] = "1"
+
+        assertTrue(resolver.resolveForYear(2026) is Result.Success)
+
+        assertEquals("the dashboard, then the trips", 2, posts.size)
+        val updates = requestsOf(posts[1]).map { it["updateCells"]!!.jsonObject }
+        assertEquals(2, updates.size)
+        updates.zip(listOf(4, 6)).forEach { (update, row) ->
+            val range = update["range"]!!.jsonObject
+            fun index(name: String) = range[name]!!.jsonPrimitive.int
+            assertEquals(9, index("sheetId"))
+            assertEquals(row - 1, index("startRowIndex"))
+            assertEquals(row, index("endRowIndex"))
+            assertEquals(4, index("startColumnIndex"))
+            assertEquals(8, index("endColumnIndex"))
+            assertEquals("userEnteredValue", update["fields"]!!.jsonPrimitive.content)
+            val formulas = update["rows"]!!.jsonArray.single().jsonObject["values"]!!.jsonArray.map {
+                it.jsonObject["userEnteredValue"]!!.jsonObject["formulaValue"]!!.jsonPrimitive.content
+            }
+            assertEquals(
+                listOf(
+                    DashboardFormulaBuilder.buildTripDaysFormula(row),
+                    DashboardFormulaBuilder.buildTripTotalPaidFormula(2026, row),
+                    DashboardFormulaBuilder.buildTripMyShareFormula(2026, row),
+                    DashboardFormulaBuilder.buildTripOwedToMeFormula(2026, row)
+                ),
+                formulas
+            )
+        }
+        assertEquals(RegenerateDashboardUseCase.FORMULA_VERSION.toString(), preferences[version])
+    }
+
+    private suspend fun assertTriedAgainInFull() {
+        clock.now = clock.now.plusMillis(WorkbookResolver.FORMULA_UPGRADE_RETRY_MS + 1)
+        posts.clear()
+        resolver.resolveForYear(2026)
+        assertEquals(2, posts.size)
+        assertEquals(RegenerateDashboardUseCase.FORMULA_VERSION.toString(), preferences[version])
+    }
+
+    @Test
+    fun aFailedTripWriteRecordsNoVersion() = runBlocking {
+        hasTripsTab = true
+        statusOfWrite[2] = 500
+
+        resolver.resolveForYear(2026)
+
+        assertNull(preferences[version])
+        statusOfWrite.clear()
+        assertTriedAgainInFull()
+    }
+
+    @Test
+    fun aFailedTripReadRecordsNoVersion() = runBlocking {
+        hasTripsTab = true
+        tripReadStatus = 500
+
+        resolver.resolveForYear(2026)
+
+        assertNull(preferences[version])
+        tripReadStatus = 200
+        assertTriedAgainInFull()
     }
 
     @Test
