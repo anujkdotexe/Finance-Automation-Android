@@ -300,6 +300,13 @@ class TransactionRepositorySyncTest {
         override suspend fun getPreference(key: String): String? = null
         override suspend fun setPreference(key: String, value: String?, isDirty: Boolean) {}
         override suspend fun deletePreference(key: String) {}
+
+        var lastSyncTimestamp: Long? = null
+        override fun getLastSyncTimestamp(): Flow<Long?> = flowOf(lastSyncTimestamp)
+        override suspend fun getLastSyncTimestampSync(): Long? = lastSyncTimestamp
+        override suspend fun setLastSyncTimestamp(timestamp: Long) {
+            lastSyncTimestamp = timestamp
+        }
     }
 
     private class CountingSheetsMock {
@@ -537,6 +544,60 @@ class TransactionRepositorySyncTest {
 
         // Verify exactly ONE appendDebit occurred for the split expense
         assertEquals("Split expense must yield exactly ONE appendDebit call", 1, mock.appendDebitCount.get())
+        assertNotNull(prefs.lastSyncTimestamp)
+        assertTrue(prefs.lastSyncTimestamp!! > 0L)
+    }
+
+    @Test
+    fun testSyncSuccessUpdatesLastSyncTimestampWithInjectedClock() = runBlocking {
+        val tDao = FakeTransactionDao()
+        val qDao = FakeSyncQueueDao()
+        val prefs = FakePreferencesRepository()
+        val mock = CountingSheetsMock()
+        val sheets = mock.createClient()
+        val fixedClockTime = 1_700_000_123_456L
+
+        val repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            accountingSyncExecutor = com.financeautomation.testutil.createTestAccountingSyncExecutor(
+                sheetsClient = sheets,
+                syncQueueDao = qDao,
+                transactionDao = tDao
+            ),
+            clock = { fixedClockTime },
+            ioDispatcher = Dispatchers.IO
+        )
+
+        val splitTxn = Transaction(
+            id = "txn_sync_clock_test",
+            timestamp = 1794387699000L,
+            dateSerial = 46338,
+            timeSerial = 0.598,
+            account = "SBI",
+            merchant = "Dinner",
+            tripTag = "",
+            category = "Food & Drink",
+            totalAmount = 100.0,
+            companions = "Personal",
+            myShare = 100.0,
+            owedToMe = 0.0,
+            status = TransactionStatus.SETTLED,
+            sourcePackage = "manual",
+            reviewState = ReviewState.CONFIRMED,
+            syncState = SyncState.PENDING,
+            sheetRowIndex = null,
+            isPossibleDuplicate = false
+        )
+
+        repo.insertTransaction(splitTxn)
+        assertNull(prefs.lastSyncTimestamp)
+
+        val syncResult = repo.syncPendingTransactions()
+        assertTrue(syncResult is Result.Success)
+        assertEquals(fixedClockTime, prefs.lastSyncTimestamp)
     }
 
     @Test

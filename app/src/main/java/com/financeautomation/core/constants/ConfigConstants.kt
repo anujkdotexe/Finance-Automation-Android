@@ -69,6 +69,7 @@ object ConfigConstants {
         "key_carry_year_opened",
         "key_void_blocked_notice",
         "key_last_run_version_code",
+        "key_last_sync_timestamp",
         "ledger_owner_email",
         "last_signed_in_email"
     )

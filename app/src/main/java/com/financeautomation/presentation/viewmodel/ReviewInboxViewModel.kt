@@ -50,6 +50,7 @@ data class ReviewInboxUiState(
     val isLoading: Boolean = false,
     val selectedTransaction: Transaction? = null,
     val openQuickLogCaptureId: String? = null,
+    val lastSyncTimestamp: Long? = null,
     val userMessage: UiText? = null,
     val errorMessage: UiText? = null
 ) {
@@ -132,6 +133,16 @@ class ReviewInboxViewModel(
         observeCaptures()
         observeSubscriptionsDue()
         loadHintDismissed()
+        observeLastSyncTimestamp()
+    }
+
+    private fun observeLastSyncTimestamp() {
+        val prefs = preferencesRepository ?: return
+        viewModelScope.launch(ioDispatcher) {
+            prefs.getLastSyncTimestamp().collect { timestamp ->
+                _uiState.update { it.copy(lastSyncTimestamp = timestamp) }
+            }
+        }
     }
 
     private fun loadHintDismissed() {

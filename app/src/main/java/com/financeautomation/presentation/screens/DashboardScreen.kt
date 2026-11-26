@@ -169,6 +169,7 @@ fun DashboardContent(
                 failedCount = state.failedCount,
                 isSyncing = state.isSyncing,
                 isOffline = state.isOffline,
+                lastSyncTimestamp = state.lastSyncTimestamp,
                 onFailedClick = onNavigateToReview,
                 onClick = onNavigateToSync
             )
