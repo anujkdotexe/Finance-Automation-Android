@@ -380,7 +380,8 @@ object DashboardFormulaBuilder {
     fun buildDashboardFormulaRequests(
         dashboardSheetId: Int,
         categories: List<Category>,
-        year: Int = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).year
+        year: Int = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).year,
+        previousInsightsEndRow: Int? = null
     ): List<Map<String, Any?>> {
         val requests = mutableListOf<Map<String, Any?>>()
         val excludedNames = categories.filter { it.isExcludedFromLivingBurn }.map { it.name }
@@ -604,7 +605,12 @@ object DashboardFormulaBuilder {
 
         // 11. Insights band and the old header left at L26: provisioning writes both, so repair and upgrade must too
         requests.addAll(
-            SheetProvisioner.buildInsightsBandRequests(dashboardSheetId, activeCategories.map { it.name }, year)
+            SheetProvisioner.buildInsightsBandRequests(
+                dashboardSheetId = dashboardSheetId,
+                displayCategories = activeCategories.map { it.name },
+                year = year,
+                previousInsightsEndRow = previousInsightsEndRow
+            )
         )
         requests.addAll(SheetProvisioner.buildLegacyHeaderCleanupRequests(dashboardSheetId))
 

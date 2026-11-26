@@ -1492,7 +1492,8 @@ object SheetProvisioner {
     fun buildInsightsBandRequests(
         dashboardSheetId: Int,
         displayCategories: List<String>,
-        year: Int
+        year: Int,
+        previousInsightsEndRow: Int? = null
     ): List<Map<String, Any?>> {
         val requests = mutableListOf<Map<String, Any?>>()
         // 13. Insights Band (Rows 64 to 90) - Single-Slice Trip Rule
@@ -1559,14 +1560,24 @@ object SheetProvisioner {
         // so the refunds row is written below the chart range and is not charted.
         val insightsCount = insightsCategories.size + 1
 
-        // Clear the whole Insights data area first so rows from an earlier, longer category list do not stay.
+        val refundsSliceRowNum = 65 + maxOf(10, insightsCount) + 1
+        val currentEndRowIndex = refundsSliceRowNum
+
+        val clearEndRowIndex = if (previousInsightsEndRow != null) {
+            maxOf(currentEndRowIndex, previousInsightsEndRow)
+        } else {
+            currentEndRowIndex
+        }
+
+        // Clear only the Insights data area (and any old Insights rows if previously longer),
+        // without touching unowned rows beyond Insights.
         requests.add(
             mapOf(
                 "updateCells" to mapOf(
                     "range" to mapOf(
                         "sheetId" to dashboardSheetId,
                         "startRowIndex" to 64,
-                        "endRowIndex" to 90,
+                        "endRowIndex" to clearEndRowIndex,
                         "startColumnIndex" to 20,
                         "endColumnIndex" to 22
                     ),
@@ -1653,7 +1664,6 @@ object SheetProvisioner {
 
         // Refunds Slice row (subtracts refund inflows from Table 2 to maintain parity with Burn KPI)
         // Placed one row below the last charted row (the chart range is at least 10 rows) so it is never plotted.
-        val refundsSliceRowNum = 65 + maxOf(10, insightsCount) + 1
         requests.add(
             createCellRequest(
                 sheetId = dashboardSheetId,

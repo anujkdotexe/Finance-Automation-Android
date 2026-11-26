@@ -30,7 +30,10 @@ class RegenerateDashboardUseCase(
         try {
             val applied = preferencesRepository.getPreference(versionKey(spreadsheetId))?.toIntOrNull() ?: 0
             // Without categories the category table would be rewritten empty, so wait until they are there
-            if (applied >= FORMULA_VERSION || categoryRepository.getAllCategories(includeArchived = true).isEmpty()) {
+            if (applied >= FORMULA_VERSION ||
+                preferencesRepository.getPreference(PreferencesRepository.keyConfigPullPending(spreadsheetId)) != null ||
+                categoryRepository.getAllCategories(includeArchived = true).isEmpty()
+            ) {
                 return@withContext Result.Success(false)
             }
             when (val result = invoke(spreadsheetId)) {
