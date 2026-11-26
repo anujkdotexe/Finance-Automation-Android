@@ -326,7 +326,8 @@ class TransactionRepositoryImpl(
         ) : VoidDelivery
         class Blocked(
             val reason: com.financeautomation.domain.model.VoidDecision.BlockReason,
-            val debt: SheetDebt?
+            val debt: SheetDebt?,
+            val debit: com.financeautomation.data.remote.LedgerDebitRow? = null
         ) : VoidDelivery
         class Failed(val error: Throwable) : VoidDelivery
     }
@@ -604,14 +605,14 @@ class TransactionRepositoryImpl(
             }
         )
         if (decision is com.financeautomation.domain.model.VoidDecision.Block) {
-            return VoidDelivery.Blocked(decision.reason, exact)
+            return VoidDelivery.Blocked(decision.reason, exact, sheetDebit)
         }
         // A sheet row without an id (imported under a "sheet_" id) cannot be found to be voided. Voiding its debt
         // alone would leave the expense live, so neither is touched.
         if (targetRow == null && txn.id.startsWith("sheet_") &&
             decision is com.financeautomation.domain.model.VoidDecision.VoidBoth
         ) {
-            return VoidDelivery.Blocked(com.financeautomation.domain.model.VoidDecision.BlockReason.AMBIGUOUS_DEBT_MATCH, exact)
+            return VoidDelivery.Blocked(com.financeautomation.domain.model.VoidDecision.BlockReason.AMBIGUOUS_DEBT_MATCH, exact, sheetDebit)
         }
         val debtToVoid: SheetDebt? = if (decision is com.financeautomation.domain.model.VoidDecision.VoidBoth) {
             exact ?: tabDebts.first { it.rowNumber == decision.sheetRowIndex }.let { row ->
@@ -637,10 +638,10 @@ class TransactionRepositoryImpl(
             when (resolution) {
                 is com.financeautomation.domain.usecase.CarriedResolution.Untouched -> receivableCopies = resolution.copies
                 com.financeautomation.domain.usecase.CarriedResolution.Touched -> return VoidDelivery.Blocked(
-                    com.financeautomation.domain.model.VoidDecision.BlockReason.DEBT_PARTIALLY_OR_FULLY_REPAID, null
+                    com.financeautomation.domain.model.VoidDecision.BlockReason.DEBT_PARTIALLY_OR_FULLY_REPAID, null, sheetDebit
                 )
                 com.financeautomation.domain.usecase.CarriedResolution.Unknown -> return VoidDelivery.Blocked(
-                    com.financeautomation.domain.model.VoidDecision.BlockReason.DEBT_CARRIED_FORWARD, null
+                    com.financeautomation.domain.model.VoidDecision.BlockReason.DEBT_CARRIED_FORWARD, null, sheetDebit
                 )
             }
         } else if (goneAfterCarry) {
@@ -655,7 +656,7 @@ class TransactionRepositoryImpl(
             }
             if (openCopy) {
                 return VoidDelivery.Blocked(
-                    com.financeautomation.domain.model.VoidDecision.BlockReason.DEBT_CARRIED_FORWARD, null
+                    com.financeautomation.domain.model.VoidDecision.BlockReason.DEBT_CARRIED_FORWARD, null, sheetDebit
                 )
             }
         }
@@ -811,33 +812,139 @@ class TransactionRepositoryImpl(
         }
     }
 
-    /** Puts the entry and its debt back as they were before a void that will not reach the sheet. */
-    private suspend fun restoreBeforeVoid(id: String, req: com.financeautomation.domain.model.VoidExpenseRequest) {
-        val prior = req.prior ?: return
+    private suspend fun applySheetDebit(id: String, sheetDebit: com.financeautomation.data.remote.LedgerDebitRow) {
         val tDao = resolveTransactionDao()
-        val pDao = resolvePayableDao()
         runInDbTransaction {
-            val current = tDao.getById(id)
-            if (current != null) {
-                tDao.update(
-                    current.copy(
-                        totalAmount = prior.totalAmount,
-                        myShare = prior.myShare,
-                        owedToMe = prior.owedToMe,
-                        status = prior.status,
-                        merchant = prior.merchant,
-                        syncState = prior.syncState,
-                        reviewState = prior.reviewState
-                    )
+            val current = tDao.getById(id) ?: return@runInDbTransaction
+            tDao.update(
+                current.copy(
+                    totalAmount = sheetDebit.totalAmount,
+                    merchant = sheetDebit.description,
+                    category = sheetDebit.category,
+                    myShare = sheetDebit.myShare,
+                    owedToMe = sheetDebit.owedToMe,
+                    status = sheetDebit.status,
+                    companions = sheetDebit.companions,
+                    sheetRowIndex = sheetDebit.rowNumber,
+                    syncState = SyncState.SYNCED.name
                 )
-            }
-            val debt = prior.debtId?.let { pDao?.getByUuid(it) }
-            if (debt != null) {
-                pDao?.upsert(
-                    debt.copy(amountIOwe = prior.debtAmount, repaymentStatus = prior.debtStatus, whatFor = prior.debtWhatFor)
-                )
+            )
+        }
+    }
+
+    private suspend fun restoreFromSheet(id: String, req: com.financeautomation.domain.model.VoidExpenseRequest) {
+        val tDao = resolveTransactionDao()
+        val current = tDao.getById(id) ?: return
+        val client = googleSheetsClient ?: return
+        val baseSpreadsheetId = reconcileSpreadsheetId() ?: preferencesRepository?.getSpreadsheetIdSync() ?: return
+        val txnYear = Instant.ofEpochMilli(current.timestamp).atZone(sheetTimeZone).year
+        val yearSpreadsheetId = preferencesRepository?.getSpreadsheetIdForYearSync(txnYear)
+        val spreadsheetId = if (!yearSpreadsheetId.isNullOrBlank()) yearSpreadsheetId else baseSpreadsheetId
+
+        val expectedTab = formatMonthTabName(current.timestamp)
+        var foundSpreadsheetId = spreadsheetId
+        var foundTab: String? = null
+        var foundRow: Int? = null
+
+        val expectedRowRes = findDebitRow(spreadsheetId, expectedTab, id)
+        if (expectedRowRes is Result.Success && expectedRowRes.data != null) {
+            foundTab = expectedTab
+            foundRow = expectedRowRes.data
+        } else {
+            val tabsRes = client.getSheetTabsWithIds(spreadsheetId)
+            if (tabsRes is Result.Success) {
+                for (tab in tabsRes.data.keys.filter { it != expectedTab && MONTH_TAB_PATTERN.matches(it) }) {
+                    val r = findDebitRow(spreadsheetId, tab, id)
+                    if (r is Result.Success && r.data != null) {
+                        foundTab = tab
+                        foundRow = r.data
+                        break
+                    }
+                }
             }
         }
+
+        if (foundTab == null) {
+            val nextYear = txnYear + 1
+            val nextId = preferencesRepository?.getSpreadsheetIdForYearSync(nextYear)
+            if (!nextId.isNullOrBlank()) {
+                val nextTabs = client.getSheetTabsWithIds(nextId)
+                if (nextTabs is Result.Success) {
+                    for (tab in nextTabs.data.keys.filter { MONTH_TAB_PATTERN.matches(it) }) {
+                        val r = findDebitRow(nextId, tab, id)
+                        if (r is Result.Success && r.data != null) {
+                            foundSpreadsheetId = nextId
+                            foundTab = tab
+                            foundRow = r.data
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (foundTab == null) return
+
+        val snapRes = client.readLedgerSnapshot(foundSpreadsheetId) { it.equals(foundTab, ignoreCase = true) }
+        if (snapRes !is Result.Success) return
+        val month = snapRes.data.monthTabs.firstOrNull { it.tabName.equals(foundTab, ignoreCase = true) } ?: return
+        val sheetDebit = month.debits.firstOrNull { it.uuid.equals(id, ignoreCase = true) || it.rowNumber == foundRow } ?: return
+
+        applySheetDebit(id, sheetDebit)
+
+        val linkedId = req.linkedPayableId ?: AccountingUtils.linkedPayableIdForExpense(id)
+        if (linkedId != null) {
+            val sheetDebt = month.payables.firstOrNull { it.uuid.equals(linkedId, ignoreCase = true) }
+            val pDao = resolvePayableDao()
+            val localDebt = pDao?.getByUuid(linkedId)
+            if (sheetDebt != null && localDebt != null) {
+                runInDbTransaction {
+                    pDao.upsert(
+                        localDebt.copy(
+                            amountIOwe = sheetDebt.amountIOwe,
+                            repaymentStatus = sheetDebt.repaymentStatus,
+                            whatFor = sheetDebt.whatFor
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** Puts the entry and its debt back as they were before a void that will not reach the sheet. */
+    private suspend fun restoreBeforeVoid(id: String, req: com.financeautomation.domain.model.VoidExpenseRequest) {
+        val prior = req.prior
+        if (prior != null) {
+            val tDao = resolveTransactionDao()
+            val pDao = resolvePayableDao()
+            runInDbTransaction {
+                val current = tDao.getById(id)
+                if (current != null) {
+                    tDao.update(
+                        current.copy(
+                            totalAmount = prior.totalAmount,
+                            myShare = prior.myShare,
+                            owedToMe = prior.owedToMe,
+                            status = prior.status,
+                            merchant = prior.merchant,
+                            syncState = prior.syncState,
+                            reviewState = prior.reviewState
+                        )
+                    )
+                }
+                val debt = prior.debtId?.let { pDao?.getByUuid(it) }
+                if (debt != null) {
+                    pDao?.upsert(
+                        debt.copy(amountIOwe = prior.debtAmount, repaymentStatus = prior.debtStatus, whatFor = prior.debtWhatFor)
+                    )
+                }
+            }
+            return
+        }
+
+        // Older build void has no saved prior state (req.prior == null).
+        // Read the values directly from the sheet (never guess), also for months outside current reconcile window.
+        restoreFromSheet(id, req)
     }
 
     /** The sheet refused the void: the local rows go back, the debt takes the sheet's values, the user is told. */
@@ -846,7 +953,13 @@ class TransactionRepositoryImpl(
         req: com.financeautomation.domain.model.VoidExpenseRequest,
         blocked: VoidDelivery.Blocked
     ) {
-        restoreBeforeVoid(id, req)
+        if (req.prior != null) {
+            restoreBeforeVoid(id, req)
+        } else if (blocked.debit != null) {
+            applySheetDebit(id, blocked.debit)
+        } else {
+            restoreBeforeVoid(id, req)
+        }
         val onSheet = blocked.debt?.candidate
         if (onSheet != null) {
             val pDao = resolvePayableDao()
