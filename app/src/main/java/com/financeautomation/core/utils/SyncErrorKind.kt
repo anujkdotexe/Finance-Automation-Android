@@ -30,6 +30,7 @@ enum class SyncErrorKind {
     EDIT_CARRIED,
     EDIT_SHEET_CHANGED,
     NO_OPEN_DEBT,
+    WAITING_ON_FAILED,
     UNKNOWN;
 
     fun plainMessage(): String = when (this) {
@@ -46,6 +47,7 @@ enum class SyncErrorKind {
         EDIT_SHEET_CHANGED -> "Edit not saved: this entry changed in the sheet. The phone shows the sheet's values."
         NO_OPEN_DEBT -> "No open debt in the sheet for this repayment, so nothing was written. Check the sheet, " +
             "then retry or discard this item."
+        WAITING_ON_FAILED -> "An earlier related entry failed partway through. Discard or retry that earlier entry first."
         UNKNOWN -> "Something went wrong. Tap Details."
     }
 

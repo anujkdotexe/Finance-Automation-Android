@@ -120,7 +120,7 @@ fun issueFor(kind: SyncErrorKind): AttentionIssue = when (kind) {
     SyncErrorKind.NO_NETWORK, SyncErrorKind.SERVER_BUSY, SyncErrorKind.UNKNOWN,
     SyncErrorKind.PARTLY_SENT, SyncErrorKind.CARRY_CONFLICT,
     SyncErrorKind.EDIT_CARRIED, SyncErrorKind.EDIT_SHEET_CHANGED,
-    SyncErrorKind.NO_OPEN_DEBT -> AttentionIssue.SYNC_FAILING
+    SyncErrorKind.NO_OPEN_DEBT, SyncErrorKind.WAITING_ON_FAILED -> AttentionIssue.SYNC_FAILING
 }
 
 /** Continue is offered only when every required issue is OK. */

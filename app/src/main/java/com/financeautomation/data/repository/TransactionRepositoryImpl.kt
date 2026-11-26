@@ -1455,13 +1455,24 @@ class TransactionRepositoryImpl(
     ): Result<Unit> = withContext(ioDispatcher) {
         try {
             val qDao = resolveSyncQueueDao()
-            val alreadyWaiting = qDao.getAllQueueFlow().first()
-                .filter { it.operationType == SyncQueueEntity.OP_CARRY_FORWARD }
+            val allQ = qDao.getAllQueueFlow().first()
+            val alreadyWaiting = allQ
+                .filter { it.operationType == SyncQueueEntity.OP_CARRY_FORWARD && it.status != SyncQueueEntity.STATUS_FAILED }
                 .map { AccountingRequestJsonAdapter.carryForwardRequestFromJson(it.payloadJson) }
                 .any { it.targetTab == targetTab && it.sourceTab == sourceTab }
             if (alreadyWaiting) {
                 return@withContext Result.Success(Unit)
             }
+
+            // A failed carry for the same tabs was not delivered; clear it so the fresh attempt is queued
+            val existingFailed = allQ
+                .filter { it.operationType == SyncQueueEntity.OP_CARRY_FORWARD && it.status == SyncQueueEntity.STATUS_FAILED }
+                .filter {
+                    runCatching {
+                        AccountingRequestJsonAdapter.carryForwardRequestFromJson(it.payloadJson)
+                    }.getOrNull()?.let { req -> req.targetTab == targetTab && req.sourceTab == sourceTab } == true
+                }
+            existingFailed.forEach { qDao.deleteById(it.id) }
 
             val reqId = "cf_${UUID.randomUUID().toString().replace("-", "").take(12)}"
             val accs = accountRepository?.getAllAccounts(includeArchived = false)?.map { it.name } ?: emptyList()
@@ -2399,9 +2410,12 @@ class TransactionRepositoryImpl(
 
                 // A void must not run while the expense and debt it voids are still being delivered: it would find
                 // them missing or half written, and the delivery would then bring them back
-                if (item.operationType == SyncQueueEntity.OP_VOID &&
-                    queuedPayableFor(item.transactionId, syncQueueDao.getAllQueueFlow().first()) != null
-                ) {
+                val queuedPayable = queuedPayableFor(item.transactionId, syncQueueDao.getAllQueueFlow().first())
+                if (item.operationType == SyncQueueEntity.OP_VOID && queuedPayable != null) {
+                    if (queuedPayable.status == SyncQueueEntity.STATUS_FAILED) {
+                        val detail = "Waiting behind an earlier failed entry that was only partly sent. Discard or retry that entry first."
+                        syncQueueDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, SyncErrorKind.WAITING_ON_FAILED.name, detail)
+                    }
                     continue
                 }
 
@@ -3594,7 +3608,9 @@ class TransactionRepositoryImpl(
             SyncQueueEntity.OP_LOG_CREDIT,
             SyncQueueEntity.OP_LOG_PAYABLE,
             SyncQueueEntity.OP_LOG_REPAYMENT,
-            SyncQueueEntity.OP_CARRY_FORWARD -> true
+            SyncQueueEntity.OP_CARRY_FORWARD,
+            SyncQueueEntity.OP_VOID,
+            SyncQueueEntity.OP_VOID_INFLOW -> true
             SyncQueueEntity.OP_INSERT -> {
                 val companions = resolveTransactionDao().getById(item.transactionId)?.companions
                 AccountingUtils.tokens(companions).isNotEmpty() && !companions.equals("Personal", ignoreCase = true)
@@ -3605,10 +3621,19 @@ class TransactionRepositoryImpl(
             else -> false
         }
         if (!changesDebts) return false
-        return resolveSyncQueueDao().getAllQueueFlow().first().any { other ->
+        val allQ = resolveSyncQueueDao().getAllQueueFlow().first()
+        val blocker = allQ.firstOrNull { other ->
             val earlier = other.createdAt < item.createdAt || (other.createdAt == item.createdAt && other.id < item.id)
             earlier && holdsDebtPlan(other)
         }
+        if (blocker != null) {
+            if (blocker.status == SyncQueueEntity.STATUS_FAILED) {
+                val detail = "Waiting behind an earlier failed entry that was only partly sent. Discard or retry that entry first."
+                resolveSyncQueueDao().setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, SyncErrorKind.WAITING_ON_FAILED.name, detail)
+            }
+            return true
+        }
+        return false
     }
 
     private fun holdsDebtPlan(item: SyncQueueEntity): Boolean {
