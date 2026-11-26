@@ -2494,11 +2494,29 @@ class TransactionRepositoryImpl(
                             syncQueueDao.updatePlanJson(item.id, planJson)
                         }
 
-                        // A saved plan that changes existing debts is checked against the sheet before it is sent again.
+                        // A saved plan is checked against the sheet before it is sent again.
                         // The uuid lookup above already showed the row is absent when the plan was just built
-                        val applyRes: Result<Int?> = if (item.planJson != null && plan.edits.isNotEmpty()) {
+                        val applyRes: Result<Int?> = if (item.planJson != null) {
                             when (val replayed = accountingSyncExecutor.replayStoredPlan(item.id, spreadsheetId, plan)) {
-                                is Result.Success -> findDebitRow(spreadsheetId, tabName, txn.id)
+                                is Result.Success -> {
+                                    val row = findDebitRow(spreadsheetId, tabName, txn.id)
+                                    if (row is Result.Success && row.data != null) row
+                                    else {
+                                        // Row may have been moved to another month tab
+                                        val tabs = googleSheetsClient.getSheetTabsWithIds(spreadsheetId)
+                                        var movedRow: Int? = null
+                                        if (tabs is Result.Success) {
+                                            for (other in tabs.data.keys.filter { it != tabName && MONTH_TAB_PATTERN.matches(it) }) {
+                                                val found = findDebitRow(spreadsheetId, other, txn.id)
+                                                if (found is Result.Success && found.data != null) {
+                                                    movedRow = found.data
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        Result.Success(movedRow)
+                                    }
+                                }
                                 is Result.Error -> Result.Error(replayed.exception)
                                 is Result.Loading -> Result.Loading
                             }
@@ -3156,7 +3174,20 @@ class TransactionRepositoryImpl(
                 TableType.INFLOW -> SheetSchemaConstants.COL_LETTER_INFLOW_UUID
                 TableType.PAYABLE -> SheetSchemaConstants.COL_LETTER_PAYABLE_UUID
             }
-            val existingCheck: Result<Int?> = if (append.uuid in knownAbsent) Result.Success(null) else sheets.findRowByUuid(spreadsheetId, append.tab, colUuid, append.uuid)
+            val existingCheck: Result<Int?> = if (append.uuid in knownAbsent) Result.Success(null) else {
+                var found = sheets.findRowByUuid(spreadsheetId, append.tab, colUuid, append.uuid)
+                val columnIsBeyondTheTab = found is Result.Error &&
+                    found.exception.message?.contains("exceeds grid limits", ignoreCase = true) == true
+                if (columnIsBeyondTheTab || (found is Result.Success && found.data == null)) {
+                    val colUuidV1 = when (append.table) {
+                        TableType.DEBIT -> SheetSchemaConstants.COL_LETTER_DEBIT_UUID_V1
+                        TableType.INFLOW -> SheetSchemaConstants.COL_LETTER_INFLOW_UUID_V1
+                        TableType.PAYABLE -> SheetSchemaConstants.COL_LETTER_PAYABLE_UUID_V1
+                    }
+                    found = sheets.findRowByUuid(spreadsheetId, append.tab, colUuidV1, append.uuid)
+                }
+                found
+            }
             if (existingCheck is Result.Success && existingCheck.data != null) {
                 val row = existingCheck.data
                 lastAppendedRow = row
