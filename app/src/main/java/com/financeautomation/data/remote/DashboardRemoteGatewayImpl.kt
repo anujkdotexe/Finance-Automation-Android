@@ -40,10 +40,17 @@ class DashboardRemoteGatewayImpl(
                 )
 
             val resolvedYear = DashboardFormulaBuilder.extractWorkbookYear(sheetProperties.keys)
+
+            // Read existing Insights table rows (U65:U) to clear old rows without touching unowned rows
+            val rangeRes = googleSheetsClient.getRangeValues(spreadsheetId, "Dashboard!U65:U")
+            val prevRowCount = (rangeRes as? Result.Success)?.data?.size ?: 0
+            val prevEndRow = if (prevRowCount > 0) 64 + prevRowCount else null
+
             val dashboardRequests = DashboardFormulaBuilder.buildDashboardFormulaRequests(
                 dashboardSheetId = dashboardSheetId,
                 categories = categories,
-                year = resolvedYear
+                year = resolvedYear,
+                previousInsightsEndRow = prevEndRow
             )
 
             if (dashboardRequests.isNotEmpty()) {
