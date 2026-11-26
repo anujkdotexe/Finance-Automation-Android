@@ -2594,7 +2594,7 @@ open class GoogleSheetsClient(
                             ?: byName.entries.firstOrNull { (k, _) ->
                                 k.contains(tab, ignoreCase = true) && k.contains(col.substringBefore(":"), ignoreCase = true)
                             }?.value
-                        if (rows != null) byPosition["$tab|$col"] = rows else byPosition[INCOMPLETE_KEY] = emptyList()
+                        if (rows != null) byPosition["$tab|$col"] = rows
                     }
                 }
                 return Result.Success(byPosition)
@@ -2620,6 +2620,7 @@ open class GoogleSheetsClient(
                 valuesMap["$tab|$colRange"] ?: emptyList()
 
             val monthSnapshots = mutableListOf<MonthTabSnapshot>()
+            var anyTabIncomplete = false
 
             for (tab in sortedTabs) {
                 val sheetId = tabsMap[tab]
@@ -2636,6 +2637,18 @@ open class GoogleSheetsClient(
                     return@withContext Result.Error(
                         IllegalStateException("Month tab '$tab' reports the 32-column layout but has no column AF")
                     )
+                }
+
+                if (!positional) {
+                    val required = if (isV2) {
+                        if (withoutAf) listOf("A4:L", "AD4:AD", "N4:U", "AE4:AE", "W4:AC")
+                        else listOf("A4:L", "AD4:AD", "N4:U", "AE4:AE", "W4:AC", "AF4:AF")
+                    } else {
+                        listOf("A4:K", "AC4:AC", "M4:T", "V4:AB")
+                    }
+                    if (required.any { col -> !valuesMap.containsKey("$tab|$col") }) {
+                        anyTabIncomplete = true
+                    }
                 }
 
                 val debitsData = if (isV2) getValuesForRange(tab, "A4:L") else getValuesForRange(tab, "A4:K")
@@ -2762,7 +2775,7 @@ open class GoogleSheetsClient(
             }
 
             Result.Success(
-                LedgerWorkbookSnapshot(spreadsheetId, monthSnapshots, isComplete = !valuesMap.containsKey(INCOMPLETE_KEY))
+                LedgerWorkbookSnapshot(spreadsheetId, monthSnapshots, isComplete = !anyTabIncomplete && !valuesMap.containsKey(INCOMPLETE_KEY))
             )
         } catch (e: CancellationException) {
             throw e

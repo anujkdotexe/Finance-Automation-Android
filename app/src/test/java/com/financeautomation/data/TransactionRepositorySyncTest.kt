@@ -391,18 +391,24 @@ class TransactionRepositorySyncTest {
                     method == "GET" && (url.contains("L3%3AL3") || url.contains("L3:L3") || url.contains("!L3")) -> {
                         """{"range":"'Sheet'!L3:L3","majorDimension":"ROWS","values":[["Note"]]}"""
                     }
-                    // findRowByUuid: AD3:AD or legacy AC3:AC
-                    method == "GET" && (url.contains("AD3") || url.contains("AD") || url.contains("AC3") || url.contains("AC")) && url.contains("/values/") -> {
-                        val matchingEntries = writtenUuids.entries.filter { it.key.startsWith("AD") || it.key.startsWith("AC") }
+                    // findRowByUuid: AD/AE/AF or legacy AC/AD/AE
+                    method == "GET" && (url.contains("AD") || url.contains("AC") || url.contains("AE") || url.contains("AF")) && url.contains("/values/") -> {
+                        val col = when {
+                            url.contains("AF") -> "AF"
+                            url.contains("AE") -> "AE"
+                            url.contains("AD") -> "AD"
+                            else -> "AC"
+                        }
+                        val matchingEntries = writtenUuids.entries.filter { it.key.startsWith(col) }
                         if (matchingEntries.isEmpty()) {
-                            """{"range":"'Sheet'!AD3:AD","majorDimension":"ROWS","values":[]}"""
+                            """{"range":"'Sheet'!${col}4:$col","majorDimension":"ROWS","values":[]}"""
                         } else {
                             val maxRow = writtenUuids.keys.mapNotNull { Regex("""\d+""").find(it)?.value?.toIntOrNull() }.maxOrNull() ?: 10
                             val rows = (4..maxRow).map { rowIdx ->
-                                val uuid = writtenUuids["AD$rowIdx"] ?: writtenUuids["AC$rowIdx"] ?: ""
+                                val uuid = writtenUuids["$col$rowIdx"] ?: ""
                                 if (uuid.isNotEmpty()) "[\"$uuid\"]" else "[\"\"]"
                             }
-                            """{"range":"'Sheet'!AD4:AD","majorDimension":"ROWS","values":[${rows.joinToString(",")}]}"""
+                            """{"range":"'Sheet'!${col}4:$col","majorDimension":"ROWS","values":[${rows.joinToString(",")}]}"""
                         }
                     }
                     // getCellString for AD or AC column
@@ -1937,6 +1943,7 @@ class TransactionRepositorySyncTest {
         mock.customGetHandler = { url ->
             val decoded = java.net.URLDecoder.decode(url, "UTF-8")
             when {
+                url.contains("values:batchGet") -> null
                 decoded.contains("Nov26") && (decoded.contains("!A4:A") || decoded.contains("A4:A")) ->
                     """{"range":"'Nov26'!A4:A","majorDimension":"ROWS","values":[["46338"],["46338"]]}"""
                 decoded.contains("Nov26") && (decoded.contains("!V4:V") || decoded.contains("V4:V")) ->
