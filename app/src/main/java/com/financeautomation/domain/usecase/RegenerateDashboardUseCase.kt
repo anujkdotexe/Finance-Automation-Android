@@ -56,6 +56,10 @@ class RegenerateDashboardUseCase(
             }
 
             val categories = categoryRepository.getAllCategories(includeArchived = true)
+            // Forgotten first: a rewrite that fails part way, from Repair too, is then made again by the upgrade
+            if (preferencesRepository.getPreference(versionKey(spreadsheetId)) != null) {
+                preferencesRepository.setPreference(versionKey(spreadsheetId), null, isDirty = false)
+            }
             val result = dashboardRemoteGateway.regenerateDashboard(spreadsheetId, categories)
             if (result is Result.Success) {
                 preferencesRepository.setPreference(versionKey(spreadsheetId), FORMULA_VERSION.toString(), isDirty = false)

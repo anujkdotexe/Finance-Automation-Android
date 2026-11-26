@@ -2053,33 +2053,57 @@ object SheetProvisioner {
             )
         )
 
-        // 7. Column Number Formatting on Data Rows (Rows 4 to targetRowCount)
-        // Currency Columns: Total Amount (6), My Share (8), Owed To Me (9), Inflow Amount (19), Payable Amount (26)
-        listOf(6, 8, 9, 19, 26).forEach { colIdx ->
-            requests.add(
-                createNumberFormatRequest(
-                    sheetId = sheetId,
-                    startCol = colIdx,
-                    endCol = colIdx + 1,
-                    formatType = "CURRENCY",
-                    pattern = CURRENCY_PATTERN,
-                    align = "RIGHT",
-                    endRow = targetRowCount
-                )
+        // 7. Number, text, date and time formats on the data rows (rows 4 to targetRowCount)
+        requests.addAll(
+            buildMonthRowFormatRequests(sheetId, endRow = targetRowCount, textEndRow = 999, hasNoteColumn = true)
+        )
+
+        // The iOS reference has no conditional formatting on the month tab, so none is added.
+        // (existingRuleFormulas is kept in the signature for callers that read existing rules.)
+
+        return requests
+    }
+
+    /**
+     * The formats of a month tab's data rows. They change how cells look, never what they hold. A tab of the older
+     * layout has no Note column, so every column from there on is one place to the left.
+     */
+    fun buildMonthRowFormatRequests(
+        sheetId: Int,
+        endRow: Int,
+        textEndRow: Int = endRow,
+        hasNoteColumn: Boolean
+    ): List<Map<String, Any?>> {
+        fun columnOf(current: Int): Int =
+            if (!hasNoteColumn && current > SheetSchemaConstants.COL_INDEX_EXPENSE_NOTE) current - 1 else current
+
+        fun formats(columns: List<Int>, type: String, pattern: String, align: String) = columns.map { column ->
+            createNumberFormatRequest(
+                sheetId = sheetId,
+                startCol = columnOf(column),
+                endCol = columnOf(column) + 1,
+                formatType = type,
+                pattern = pattern,
+                align = align,
+                endRow = endRow
             )
         }
 
+        // Currency Columns: Total Amount (6), My Share (8), Owed To Me (9), Inflow Amount (19), Payable Amount (26)
+        val currency = formats(listOf(6, 8, 9, 19, 26), "CURRENCY", CURRENCY_PATTERN, "RIGHT")
+
         // Plain text format (@) on the debit table columns C, D, E, F, H, K and L, as in the iOS reference
-        DEBIT_TEXT_COLUMNS.forEach { colIdx ->
-            requests.add(
+        val text = DEBIT_TEXT_COLUMNS
+            .filter { hasNoteColumn || it != SheetSchemaConstants.COL_INDEX_EXPENSE_NOTE }
+            .map { column ->
                 mapOf(
                     "repeatCell" to mapOf(
                         "range" to mapOf(
                             "sheetId" to sheetId,
                             "startRowIndex" to 3,
-                            "endRowIndex" to 999,
-                            "startColumnIndex" to colIdx,
-                            "endColumnIndex" to colIdx + 1
+                            "endRowIndex" to textEndRow,
+                            "startColumnIndex" to column,
+                            "endColumnIndex" to column + 1
                         ),
                         "cell" to mapOf(
                             "userEnteredFormat" to mapOf(
@@ -2089,43 +2113,13 @@ object SheetProvisioner {
                         "fields" to "userEnteredFormat.numberFormat"
                     )
                 )
-            )
-        }
+            }
 
         // Date Columns: Debit Date (0), Inflow Date (13), Payable Date (22), Repaid Date (27)
-        listOf(0, 13, 22, 27).forEach { colIdx ->
-            requests.add(
-                createNumberFormatRequest(
-                    sheetId = sheetId,
-                    startCol = colIdx,
-                    endCol = colIdx + 1,
-                    formatType = "DATE",
-                    pattern = "dd/mm/yyyy",
-                    align = "CENTER",
-                    endRow = targetRowCount
-                )
-            )
-        }
-
+        val dates = formats(listOf(0, 13, 22, 27), "DATE", "dd/mm/yyyy", "CENTER")
         // Time Columns: Debit Time (1), Inflow Time (14), Payable Time (23)
-        listOf(1, 14, 23).forEach { colIdx ->
-            requests.add(
-                createNumberFormatRequest(
-                    sheetId = sheetId,
-                    startCol = colIdx,
-                    endCol = colIdx + 1,
-                    formatType = "TIME",
-                    pattern = "hh:mm am/pm",
-                    align = "CENTER",
-                    endRow = targetRowCount
-                )
-            )
-        }
-
-        // The iOS reference has no conditional formatting on the month tab, so none is added.
-        // (existingRuleFormulas is kept in the signature for callers that read existing rules.)
-
-        return requests
+        val times = formats(listOf(1, 14, 23), "TIME", "hh:mm am/pm", "CENTER")
+        return currency + text + dates + times
     }
 
     /**

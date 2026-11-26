@@ -89,7 +89,10 @@ open class WorkbookResolver(
             onArchiveOutcome = { archiveOutcome = it }
         )
         when (res) {
-            is Result.Success -> Result.Success(WorkbookRepairResult(res.data, archiveOutcome))
+            is Result.Success -> when (val formatted = googleSheetsClient.applyMonthTabRowFormats(res.data)) {
+                is Result.Error -> Result.Error(formatted.exception)
+                else -> Result.Success(WorkbookRepairResult(res.data, archiveOutcome))
+            }
             is Result.Error -> Result.Error(res.exception)
             is Result.Loading -> Result.Loading
         }
