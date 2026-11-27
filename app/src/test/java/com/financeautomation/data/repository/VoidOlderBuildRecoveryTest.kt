@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -259,5 +260,70 @@ class VoidOlderBuildRecoveryTest {
         val restored = tDao.getById(txnId)
         assertEquals("Summer Vacation Hotel", restored?.merchant)
         assertEquals("Personal", restored?.status)
+    }
+
+    @Test
+    fun olderBuildVoidWithoutPriorState_whenReadsFailDuringRestore_itemIsRetainedAndRestoresOnRetry() = runBlocking {
+        val txnId = "legacy_txn_retry_fail"
+
+        // On sheet: live transaction
+        setCell(currentTab, 4, "D", "Pharmacy")
+        setCell(currentTab, 4, "G", 800.0)
+        setCell(currentTab, 4, "I", 800.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        // In Room: locally marked void
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "Cash", merchant = "[Void] Pharmacy", tripTag = "", category = "Health",
+            totalAmount = 800.0, companions = "Personal", myShare = 800.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+
+        // Value write fails with 400 (permanent error so void cannot be applied)
+        fakeSheet.forceValueWriteStatus = 400
+
+        val req = VoidExpenseRequest(
+            id = txnId,
+            deleteSheetRow = false,
+            linkedPayableId = null,
+            prior = null
+        )
+        qDao.insert(SyncQueueEntity(
+            id = 55L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req)
+        ))
+
+        // Fail UUID range scans during restore
+        fakeSheet.forceFindRowError = true
+
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // Item must NOT be deleted! It must be kept in the queue with clear reason
+        val itemStillInQueue = qDao.getById(55L)
+        assertNotNull("Queue item must remain in syncQueueDao when restore fails to read", itemStillInQueue)
+        assertEquals(SyncQueueEntity.STATUS_PENDING, itemStillInQueue?.status)
+        assertTrue("Queue item detail must mention failure on the card: ${itemStillInQueue?.lastErrorDetail}",
+            itemStillInQueue?.lastErrorDetail?.contains("500") == true || itemStillInQueue?.lastErrorDetail?.contains("restore") == true)
+
+        // Phone still has not restored because reading the sheet failed
+        val unrestoredTxn = tDao.getById(txnId)
+        assertEquals("Void", unrestoredTxn?.status)
+
+        // Now fix sheet read: reads succeed on retry
+        fakeSheet.forceFindRowError = false
+        // Reset queue item for retry
+        qDao.resetQueueItem(55L)
+
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // On retry, restore succeeds! Phone now matches the sheet!
+        val restoredTxn = tDao.getById(txnId)
+        assertEquals("Pharmacy", restoredTxn?.merchant)
+        assertEquals("Personal", restoredTxn?.status)
     }
 }
