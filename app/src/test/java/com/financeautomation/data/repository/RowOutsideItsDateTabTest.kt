@@ -1,5 +1,6 @@
 package com.financeautomation.data.repository
 
+import com.financeautomation.core.model.Result
 import com.financeautomation.core.model.ReviewState
 import com.financeautomation.core.model.SyncState
 import com.financeautomation.core.utils.DateSerialUtils
@@ -23,6 +24,7 @@ import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
 import java.time.ZoneId
@@ -143,11 +145,19 @@ class RowOutsideItsDateTabTest {
     fun voidingACopyDatedLastYearWritesToThisYearsWorkbook() = runBlocking {
         val previous = FakeSheetApplier(mutableListOf("Dec26"))
         val current = FakeSheetApplier(mutableListOf("Jan27"))
+        previous.seedDebit("Dec26", 4, "txn_orig", millis(2026, 12, 12), "Dinner")
+        previous.setCell("Dec26", 4, 11, "Carried Fwd")
         current.seedDebit("Jan27", 4, "txn_copy", millis(2026, 12, 12), "[Carried from Dec26] Dinner")
         val h = Harness(millis(2027, 1, 8), mapOf(2026 to previous, 2027 to current), 2027)
+        h.tDao.insert(synced("txn_orig", millis(2026, 12, 12), "Dinner", 4))
         h.tDao.insert(synced("txn_copy", millis(2026, 12, 12), "[Carried from Dec26] Dinner", 4))
 
-        h.repo.voidTransaction("txn_copy")
+        // Direct voiding of copy is refused per Item 13:
+        val directRes = h.repo.voidTransaction("txn_copy")
+        assertTrue("Direct voiding of carried copy is refused", directRes is Result.Error)
+
+        // Voiding original in Dec26 voids copy in Jan27 per Item 14:
+        h.repo.voidTransaction("txn_orig")
         h.repo.syncPendingTransactions(userInitiated = true)
 
         assertEquals("Void", current.getCell("Jan27", 4, "K"))

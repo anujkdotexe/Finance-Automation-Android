@@ -31,6 +31,7 @@ class VoidIncomeThatSettledDebtsTest {
         server.customRead = { call ->
             if (call.url.contains("values:batchGet")) {
                 """{"valueRanges":[
+                    {"range":"'$tab'!L3:L3","majorDimension":"ROWS","values":[["Note"]]},
                     {"range":"'$tab'!A4:L","majorDimension":"ROWS","values":[[46000,0.5,"SBI","Dinner","","Food & Drink",200.0,"$person, Ben",100.0,100.0,"Pending",""]]},
                     {"range":"'$tab'!AD4:AD","majorDimension":"ROWS","values":[["txn_dinner"]]},
                     {"range":"'$tab'!N4:U","majorDimension":"ROWS","values":[]},

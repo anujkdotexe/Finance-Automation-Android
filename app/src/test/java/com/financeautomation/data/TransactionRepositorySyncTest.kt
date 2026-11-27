@@ -1331,6 +1331,11 @@ class TransactionRepositorySyncTest {
         mock.customBatchGetResponse = """{
             "valueRanges": [
                 {
+                    "range": "'Nov26'!L3:L3",
+                    "majorDimension": "ROWS",
+                    "values": [["Note"]]
+                },
+                {
                     "range": "'Nov26'!A4:L",
                     "majorDimension": "ROWS",
                     "values": [
