@@ -40,7 +40,6 @@ private val DEFAULT_SHEET_ZONE_ID: ZoneId = ZoneId.of("Asia/Kolkata")
 private val ROW_INDEX_REGEX = Regex("""[A-Za-z]+(\d+)""")
 /** Marker key set when a batchGet response could be matched to the request by position. */
 private const val POSITIONAL_KEY = "__positional"
-private const val INCOMPLETE_KEY = "__incomplete"
 
 private val MONTH_TAB_REGEX = Regex("""^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(\d{2})$""", RegexOption.IGNORE_CASE)
 
@@ -2592,7 +2591,9 @@ open class GoogleSheetsClient(
                         val rows = byName["'$tab'!$col"]
                             ?: byName["$tab!$col"]
                             ?: byName.entries.firstOrNull { (k, _) ->
-                                k.contains(tab, ignoreCase = true) && k.contains(col.substringBefore(":"), ignoreCase = true)
+                                k.contains(tab, ignoreCase = true) &&
+                                    k.contains(col.substringBefore(":"), ignoreCase = true) &&
+                                    k.contains(col.substringAfter(":"), ignoreCase = true)
                             }?.value
                         if (rows != null) byPosition["$tab|$col"] = rows
                     }
@@ -2640,6 +2641,9 @@ open class GoogleSheetsClient(
                 }
 
                 if (!positional) {
+                    if (l3Header == null) {
+                        anyTabIncomplete = true
+                    }
                     val required = if (isV2) {
                         if (withoutAf) listOf("A4:L", "AD4:AD", "N4:U", "AE4:AE", "W4:AC")
                         else listOf("A4:L", "AD4:AD", "N4:U", "AE4:AE", "W4:AC", "AF4:AF")
@@ -2775,7 +2779,7 @@ open class GoogleSheetsClient(
             }
 
             Result.Success(
-                LedgerWorkbookSnapshot(spreadsheetId, monthSnapshots, isComplete = !anyTabIncomplete && !valuesMap.containsKey(INCOMPLETE_KEY))
+                LedgerWorkbookSnapshot(spreadsheetId, monthSnapshots, isComplete = !anyTabIncomplete)
             )
         } catch (e: CancellationException) {
             throw e
