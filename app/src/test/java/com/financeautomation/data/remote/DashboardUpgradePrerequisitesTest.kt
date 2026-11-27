@@ -216,4 +216,95 @@ class DashboardUpgradePrerequisitesTest {
         assertEquals("Without previous end row, only clears up to current refunds slice row (76)", 76, endRowDefault)
         assertTrue("Must never touch beyond current refunds row", endRowDefault < 80)
     }
+
+    @Test
+    fun dashboardGateway_clearsOnlyOwnedInsightsRowsUpToRefundsRowAndNeverTouchesUserCellsBelow() = runBlocking {
+        val posts = mutableListOf<String>()
+        // Mock U65:U values:
+        // 15 old categories (rows 65..79), Trips (row 80), Refunds (not charted) (row 81, 0-based idx 16),
+        // followed by blank rows and then a user note at row 150 (0-based idx 85)
+        val u65Values = mutableListOf<List<String>>()
+        for (i in 1..15) {
+            u65Values.add(listOf("Cat$i"))
+        }
+        u65Values.add(listOf("Trips"))
+        u65Values.add(listOf(SheetProvisioner.REFUNDS_ROW_LABEL)) // index 16 -> row 65 + 16 = 81
+        for (i in 18..84) {
+            u65Values.add(emptyList())
+        }
+        u65Values.add(listOf("User Note far below")) // index 85 -> row 65 + 85 = 150
+
+        val u65JsonValues = u65Values.joinToString(",") { row ->
+            if (row.isEmpty()) "[]" else "[\"${row[0]}\"]"
+        }
+
+        val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            val url = request.url.toString()
+            val responseBody = if (request.method == "GET" && url.contains("/values/") && url.contains("U65")) {
+                """{"range":"Dashboard!U65:U","majorDimension":"ROWS","values":[$u65JsonValues]}"""
+            } else if (request.method == "GET" && url.contains("/values/")) {
+                """{"values":[]}"""
+            } else if (request.method == "GET") {
+                """{"sheets":[{"properties":{"sheetId":7,"title":"Dashboard"}},{"properties":{"sheetId":8,"title":"Nov26"}}]}"""
+            } else if (request.method == "POST") {
+                val buffer = Buffer()
+                request.body?.writeTo(buffer)
+                posts.add(buffer.readUtf8())
+                """{"replies":[]}"""
+            } else {
+                """{}"""
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(responseBody.toResponseBody("application/json".toMediaType())).build()
+        }).build()
+
+        val tokens = object : TokenProvider {
+            override fun getAccessToken(): String = "test_token"
+            override fun refreshAccessToken(): String = "test_token"
+        }
+        val sheets = GoogleSheetsClient(http, tokens)
+        val gateway = DashboardRemoteGatewayImpl(sheets, tokens, http, Dispatchers.Unconfined)
+
+        val newCategories = listOf(
+            Category(id = "c1", name = "Groceries"),
+            Category(id = "c2", name = "Dining"),
+            Category(id = "c3", name = "Fuel")
+        )
+
+        val result = gateway.regenerateDashboard("test_sheet_id", newCategories)
+        if (result is Result.Error) throw result.exception
+        assertTrue("regenerateDashboard should succeed", result is Result.Success)
+        assertTrue("Batch update must be posted", posts.isNotEmpty())
+
+        val postJson = Json.parseToJsonElement(posts.first()).jsonObject
+        val requests = postJson["requests"]!!.jsonArray.map { it.jsonObject }
+
+        // Find updateCells that clears the Insights band (cols 20..22)
+        val clearRequests = requests.filter { req ->
+            val update = req["updateCells"]?.jsonObject ?: return@filter false
+            val range = update["range"]?.jsonObject ?: return@filter false
+            range["startColumnIndex"]?.jsonPrimitive?.int == 20 &&
+                range["endColumnIndex"]?.jsonPrimitive?.int == 22 &&
+                range["startRowIndex"]?.jsonPrimitive?.int == 64
+        }
+        assertEquals("Must have exactly one Insights clear request", 1, clearRequests.size)
+
+        val clearRange = clearRequests.first()["updateCells"]!!.jsonObject["range"]!!.jsonObject
+        val startRowIndex = clearRange["startRowIndex"]!!.jsonPrimitive.int
+        val endRowIndex = clearRange["endRowIndex"]!!.jsonPrimitive.int
+
+        assertEquals("Starts at row 65 (0-based 64)", 64, startRowIndex)
+        // (a) A longer old list is cleared up to the old refunds row (row 81)
+        assertEquals("Must clear up to previous refunds row at row 81", 81, endRowIndex)
+
+        // (b) A user cell far below the table (row 150) is outside EVERY clear range
+        assertTrue("Must never clear down to row 150 where user note lives", endRowIndex < 150)
+        requests.forEach { req ->
+            val update = req["updateCells"]?.jsonObject ?: return@forEach
+            val range = update["range"]?.jsonObject ?: return@forEach
+            val end = range["endRowIndex"]?.jsonPrimitive?.int ?: 0
+            assertTrue("No request should clear down to row 150", end < 150)
+        }
+    }
 }

@@ -117,6 +117,9 @@ object SheetProvisioner {
     /** Rupee pattern exactly as in the live iOS workbook (no quotes around the sign). */
     const val CURRENCY_PATTERN: String = "₹#,##0"
 
+    /** Label for the refunds row in the Insights band (Column U), placed below chart range. */
+    const val REFUNDS_ROW_LABEL = "Refunds (not charted)"
+
     /** Text style (Google Sans, bold or italic as given, centered) for the blank cells of a title band row. */
     private fun bandStyleRequest(
         sheetId: Int,
@@ -1669,7 +1672,7 @@ object SheetProvisioner {
                 sheetId = dashboardSheetId,
                 rowIndex = refundsSliceRowNum - 1,
                 colIndex = 20,
-                value = mapOf("stringValue" to "Refunds (not charted)"),
+                value = mapOf("stringValue" to REFUNDS_ROW_LABEL),
                 format = mapOf(
                     "backgroundColor" to bodyAltRowBg,
                     "horizontalAlignment" to "LEFT",
