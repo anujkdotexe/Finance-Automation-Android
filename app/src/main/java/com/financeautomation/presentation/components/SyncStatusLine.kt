@@ -29,6 +29,23 @@ import com.financeautomation.presentation.theme.FinanceShapes
 import com.financeautomation.presentation.theme.FinanceTheme
 
 /**
+ * Resolves the relative wording for the last sync time from string resources.
+ */
+@Composable
+fun resolveLastSyncWording(lastSyncTimestamp: Long?, nowMillis: Long = System.currentTimeMillis()): String {
+    if (lastSyncTimestamp == null || lastSyncTimestamp <= 0L) {
+        return stringResource(R.string.sync_not_synced_yet)
+    }
+    val elapsed = nowMillis - lastSyncTimestamp
+    return when {
+        elapsed < 60_000L -> stringResource(R.string.sync_synced_just_now)
+        elapsed < 3_600_000L -> stringResource(R.string.sync_synced_minutes_ago, (elapsed / 60_000L).toInt())
+        elapsed < 86_400_000L -> stringResource(R.string.sync_synced_hours_ago, (elapsed / 3_600_000L).toInt())
+        else -> stringResource(R.string.sync_synced_days_ago, (elapsed / 86_400_000L).toInt())
+    }
+}
+
+/**
  * Resolves the relative wording for the last sync time.
  * - null or non-positive: "Not synced yet"
  * - < 1 min: "Synced just now"
@@ -104,11 +121,11 @@ fun SyncStatusLine(
             }
         }
     } else {
-        val resolvedLastSync = lastSyncedText ?: formatLastSyncWording(lastSyncTimestamp, nowMillis)
+        val resolvedLastSync = lastSyncedText ?: resolveLastSyncWording(lastSyncTimestamp, nowMillis)
         val statusText = when {
-            isOffline -> if (waitingCount > 0) "Offline, $waitingCount waiting to sync" else "Offline"
-            waitingCount > 0 -> "$waitingCount waiting to sync"
-            isSyncing -> "Syncing..."
+            isOffline -> if (waitingCount > 0) stringResource(R.string.sync_offline_waiting_count, waitingCount) else stringResource(R.string.sync_offline)
+            waitingCount > 0 -> stringResource(R.string.sync_waiting_count, waitingCount)
+            isSyncing -> stringResource(R.string.sync_syncing)
             else -> resolvedLastSync
         }
 

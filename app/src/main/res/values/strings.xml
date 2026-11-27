@@ -366,6 +366,12 @@
     <string name="sync_last_sync">Last sync</string>
     <string name="sync_not_synced_yet">Not synced yet</string>
     <string name="sync_synced_just_now">Synced just now</string>
+    <string name="sync_synced_minutes_ago">Synced %1$dm ago</string>
+    <string name="sync_synced_hours_ago">Synced %1$dh ago</string>
+    <string name="sync_synced_days_ago">Synced %1$dd ago</string>
+    <string name="sync_waiting_count">%1$d waiting to sync</string>
+    <string name="sync_offline_waiting_count">Offline, %1$d waiting to sync</string>
+    <string name="sync_offline">Offline</string>
     <string name="sync_btn_sync_now">Sync now</string>
     <string name="sync_btn_backup_now">Back up now</string>
     <string name="sync_btn_check_all_months">Check all months</string>

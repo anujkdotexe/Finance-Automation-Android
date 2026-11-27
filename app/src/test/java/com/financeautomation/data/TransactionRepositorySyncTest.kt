@@ -607,6 +607,47 @@ class TransactionRepositorySyncTest {
     }
 
     @Test
+    fun testEmptyQueueAndFailingReadLeavesOldLastSyncTimestamp() = runBlocking {
+        val tDao = FakeTransactionDao()
+        val qDao = FakeSyncQueueDao()
+        val prefs = FakePreferencesRepository("sheet_1")
+        val oldTimestamp = 1_600_000_000_000L
+        prefs.setLastSyncTimestamp(oldTimestamp)
+
+        val newClockTime = 1_700_000_999_999L
+
+        val mock = CountingSheetsMock()
+        mock.customGetHandler = { url ->
+            throw java.io.IOException("Simulated offline/read failure")
+        }
+        val sheets = mock.createClient()
+
+        val repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            accountingSyncExecutor = com.financeautomation.testutil.createTestAccountingSyncExecutor(
+                sheetsClient = sheets,
+                syncQueueDao = qDao,
+                transactionDao = tDao
+            ),
+            clock = { newClockTime },
+            ioDispatcher = Dispatchers.IO
+        )
+
+        // Queue is completely empty
+        val syncResult = repo.syncPendingTransactions(userInitiated = true)
+
+        // The read must have failed
+        assertTrue("Sync with failing read and empty queue must report failure: $syncResult", syncResult is Result.Error)
+
+        // Preferences must retain the OLD timestamp, not the new clock time!
+        assertEquals("Failing read and empty queue must leave the old timestamp intact",
+            oldTimestamp, prefs.lastSyncTimestamp)
+    }
+
+    @Test
     fun testJustMeExpenseYieldsExactlyOneAppendDebit() = runBlocking {
         val tDao = FakeTransactionDao()
         val qDao = FakeSyncQueueDao()
