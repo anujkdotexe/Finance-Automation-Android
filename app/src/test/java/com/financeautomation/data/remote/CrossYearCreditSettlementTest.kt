@@ -1031,4 +1031,82 @@ class CrossYearCreditSettlementTest {
         // Room updated to Settled
         assertEquals("Settled", tDao.getById("txn_jan_1")?.status)
     }
+
+    private fun rowToDebit(
+        tab: String,
+        row: Int,
+        uuid: String?,
+        desc: String = "Dinner",
+        party: String = "Riya",
+        amount: Double = 500.0,
+        owed: Double = 500.0,
+        status: String = "Pending"
+    ) = com.financeautomation.domain.model.LedgerDebit(
+        tab = tab,
+        row = row,
+        uuid = uuid,
+        dateSerial = 46380,
+        timeSerial = 0.5,
+        account = "Cash",
+        item = desc,
+        tripTag = null,
+        category = "Other",
+        total = amount,
+        companions = party,
+        myShare = amount - owed,
+        owed = owed,
+        status = status
+    )
+
+    @Test
+    fun matchesExplicitRef_blankIdNeverMatchesAnyReference() = runBlocking {
+        val client = object : GoogleSheetsClient(OkHttpClient()) {}
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), null),
+            syncQueueDao = InMemoryQueueDao(),
+            lineageDao = InMemoryLineageDao(),
+            transactionDao = InMemoryTransactionDao()
+        )
+
+        val debitWithEmptyUuid = rowToDebit("Dec26", 4, "")
+        val debitWithBlankUuid = rowToDebit("Dec26", 4, "   ")
+        val debitWithNullUuid = rowToDebit("Dec26", 4, null)
+
+        // Blank ID never matches any reference (including empty or blank ref strings)
+        org.junit.Assert.assertFalse("Empty debit UUID must not match empty ref", executor.matchesExplicitRef(listOf(""), debitWithEmptyUuid))
+        org.junit.Assert.assertFalse("Empty debit UUID must not match blank ref", executor.matchesExplicitRef(listOf("   "), debitWithEmptyUuid))
+        org.junit.Assert.assertFalse("Empty debit UUID must not match non-empty ref", executor.matchesExplicitRef(listOf("some_uuid"), debitWithEmptyUuid))
+        org.junit.Assert.assertFalse("Blank debit UUID must not match blank ref", executor.matchesExplicitRef(listOf("   "), debitWithBlankUuid))
+        org.junit.Assert.assertFalse("Blank debit UUID must not match non-empty ref", executor.matchesExplicitRef(listOf("some_uuid"), debitWithBlankUuid))
+        org.junit.Assert.assertFalse("Null debit UUID must not match non-empty ref", executor.matchesExplicitRef(listOf("some_uuid"), debitWithNullUuid))
+        org.junit.Assert.assertFalse("Null debit UUID must not match empty ref", executor.matchesExplicitRef(listOf(""), debitWithNullUuid))
+    }
+
+    @Test
+    fun matchesExplicitRef_row2ReferenceNeverMatchesRow29() = runBlocking {
+        val client = object : GoogleSheetsClient(OkHttpClient()) {}
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), null),
+            syncQueueDao = InMemoryQueueDao(),
+            lineageDao = InMemoryLineageDao(),
+            transactionDao = InMemoryTransactionDao()
+        )
+
+        val row2Debit = rowToDebit("Dec26", 2, "txn_row_2")
+        val row29Debit = rowToDebit("Dec26", 29, "txn_row_29")
+
+        // Exact match on row 2:
+        org.junit.Assert.assertTrue("Row 2 must match 'Dec26'!Row2", executor.matchesExplicitRef(listOf("'Dec26'!Row2"), row2Debit))
+        org.junit.Assert.assertTrue("Row 2 must match Dec26!Row2", executor.matchesExplicitRef(listOf("Dec26!Row2"), row2Debit))
+        org.junit.Assert.assertFalse("Row 2 must NEVER match 'Dec26'!Row29", executor.matchesExplicitRef(listOf("'Dec26'!Row29"), row2Debit))
+        org.junit.Assert.assertFalse("Row 2 must NEVER match Dec26!Row29", executor.matchesExplicitRef(listOf("Dec26!Row29"), row2Debit))
+
+        // Exact match on row 29:
+        org.junit.Assert.assertTrue("Row 29 must match 'Dec26'!Row29", executor.matchesExplicitRef(listOf("'Dec26'!Row29"), row29Debit))
+        org.junit.Assert.assertTrue("Row 29 must match Dec26!Row29", executor.matchesExplicitRef(listOf("Dec26!Row29"), row29Debit))
+        org.junit.Assert.assertFalse("Row 29 must NEVER match 'Dec26'!Row2", executor.matchesExplicitRef(listOf("'Dec26'!Row2"), row29Debit))
+        org.junit.Assert.assertFalse("Row 29 must NEVER match Dec26!Row2", executor.matchesExplicitRef(listOf("Dec26!Row2"), row29Debit))
+    }
 }
