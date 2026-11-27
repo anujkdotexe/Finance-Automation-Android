@@ -107,6 +107,7 @@ class ConfigSyncLocalGatewayImpl(
         val tombstonedCompanions = mutableListOf<Companion>()
         val tombstonedTripTags = mutableListOf<TripTag>()
         val tombstonedSubscriptions = mutableListOf<Subscription>()
+        val tombstonedPreferences = mutableListOf<SyncedPreference>()
 
         tombstones.forEach { t ->
             val prefixRemoved = t.key.removePrefix("tombstone:")
@@ -139,6 +140,18 @@ class ConfigSyncLocalGatewayImpl(
                             updatedAt = t.updatedAt
                         )
                     )
+                    ConfigConstants.TYPE_PREF, "preference" -> {
+                        if (ConfigConstants.isSyncedPref(entityKey)) {
+                            tombstonedPreferences.add(
+                                SyncedPreference(
+                                    key = entityKey,
+                                    value = null,
+                                    updatedAt = t.updatedAt,
+                                    dirty = true
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -148,8 +161,8 @@ class ConfigSyncLocalGatewayImpl(
         val dirtyCompanions = companionDao.getDirtyCompanions().map { it.toDomain() } + tombstonedCompanions
         val dirtyTripTags = tripTagDao.getDirtyTripTags().map { it.toDomain() } + tombstonedTripTags
         val dirtyPrefs = preferenceDao.getDirtyPreferences()
-            .filterNot { ConfigConstants.isLocalOnlyPref(it.key) || it.key.startsWith("tombstone:") }
-            .map { SyncedPreference(it.key, it.value, it.updatedAt, it.dirty == 1) }
+            .filter { ConfigConstants.isSyncedPref(it.key) && !it.key.startsWith("tombstone:") }
+            .map { SyncedPreference(it.key, it.value, it.updatedAt, it.dirty == 1) } + tombstonedPreferences
 
         val dirtySubscriptions = (resolveSubscriptionDao()?.getDirtySubscriptions()?.map { it.toDomain() }.orEmpty()) + tombstonedSubscriptions
         val dirtyBudgets = resolveBudgetDao()?.getDirty()?.map { it.toDomain() }.orEmpty()
@@ -166,6 +179,11 @@ class ConfigSyncLocalGatewayImpl(
     }
 
     override suspend fun recordTombstone(type: String, key: String, updatedAt: Long): Unit = withContext(ioDispatcher) {
+        if ((type.equals(ConfigConstants.TYPE_PREF, ignoreCase = true) || type.equals("preference", ignoreCase = true)) &&
+            !ConfigConstants.isSyncedPref(key)
+        ) {
+            return@withContext
+        }
         val prefDao = resolvePreferenceDao()
         prefDao.setPreference(
             PreferenceEntity(
@@ -214,6 +232,8 @@ class ConfigSyncLocalGatewayImpl(
             val prefDao = resolvePreferenceDao()
             prefDao.markClean(keys)
             keys.forEach { key ->
+                prefDao.deletePreference("tombstone:${ConfigConstants.TYPE_PREF}:$key")
+                prefDao.deletePreference("tombstone:preference:$key")
                 if (prefDao.getPreference(key) == null) {
                     prefDao.deletePreference(key)
                 }
@@ -501,7 +521,7 @@ class ConfigSyncLocalGatewayImpl(
         updatedAt: Long,
         deleted: Boolean
     ): Unit = withContext(ioDispatcher) {
-        if (ConfigConstants.isLocalOnlyPref(key)) return@withContext
+        if (!ConfigConstants.isSyncedPref(key)) return@withContext
         val preferenceDao = resolvePreferenceDao()
 
         val allPrefs = preferenceDao.getAllPreferences()
@@ -545,7 +565,7 @@ class ConfigSyncLocalGatewayImpl(
             tripTagDao.update(it.copy(updatedAt = now, dirty = 1))
         }
         preferenceDao.getAllPreferences()
-            .filterNot { ConfigConstants.isLocalOnlyPref(it.key) }
+            .filter { ConfigConstants.isSyncedPref(it.key) }
             .forEach {
                 preferenceDao.setPreference(it.copy(updatedAt = now, dirty = 1))
             }

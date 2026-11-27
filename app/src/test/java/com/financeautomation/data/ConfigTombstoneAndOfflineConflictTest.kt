@@ -302,8 +302,8 @@ class ConfigTombstoneAndOfflineConflictTest {
         gateway.recordTombstone(ConfigConstants.TYPE_SUBSCRIPTION, "sub_spotify", now)
 
         // Delete preference
-        gateway.preferences["custom_pref"] = SyncedPreference("custom_pref", null, now, dirty = true)
-        gateway.dirtyPreferences.add("custom_pref")
+        gateway.preferences["dismissed_recurring"] = SyncedPreference("dismissed_recurring", null, now, dirty = true)
+        gateway.dirtyPreferences.add("dismissed_recurring")
 
         // Push
         val result = useCase.push()
@@ -332,13 +332,13 @@ class ConfigTombstoneAndOfflineConflictTest {
         assertNotNull(subRow)
         assertTrue("Subscription deletion pushed with deleted=true", subRow!!.deleted)
 
-        val prefRow = rows.find { it.type == ConfigConstants.TYPE_PREF && it.key == "custom_pref" }
+        val prefRow = rows.find { it.type == ConfigConstants.TYPE_PREF && it.key == "dismissed_recurring" }
         assertNotNull(prefRow)
         assertTrue("Preference deletion pushed with deleted=true", prefRow!!.deleted)
 
         // Verify tombstones and dirty flags are cleared locally after push
         assertTrue("Tombstones cleared locally", gateway.tombstones.isEmpty())
-        assertNull("Deleted preference removed locally after push", gateway.preferences["custom_pref"])
+        assertNull("Deleted preference removed locally after push", gateway.preferences["dismissed_recurring"])
     }
 
     @Test
@@ -693,7 +693,7 @@ class ConfigTombstoneAndOfflineConflictTest {
         h.tripTagDao.insert(TripTagEntity("trip_1", "Himalayas", isActive = false, isArchived = false, createdAt = 100L, updatedAt = 100L))
         h.subscriptionDao.insert(SubscriptionEntity("sub_prime", "Amazon Prime", amount = 1499.0, frequency = "YEARLY", anchorEpochDay = 100L, account = "SBI", category = "Subscriptions", remind = true, keywords = "Amazon", active = true, createdAt = 100L, updatedAt = 100L))
         h.cycleDao.insertIgnore(SubscriptionCycleEntity("cyc_1", "sub_prime", 100L, "DUE", null, 0, 100L))
-        prefsRepo.setPreference("syncable_key", "active_val", isDirty = true)
+        prefsRepo.setPreference("key_active_trip", "active_val", isDirty = true)
 
         // Perform deletions via production repositories
         accountRepo.deleteAccount("acc_1")
@@ -701,7 +701,7 @@ class ConfigTombstoneAndOfflineConflictTest {
         peopleRepo.deleteCompanionById("comp_1")
         tripRepo.deleteTripTag("trip_1")
         subRepo.deleteSubscription("sub_prime")
-        prefsRepo.deletePreference("syncable_key")
+        prefsRepo.deletePreference("key_active_trip")
 
         // 1. Assert each deletion recorded a tombstone in PreferenceDao
         val prefMap = h.prefTable
@@ -710,8 +710,8 @@ class ConfigTombstoneAndOfflineConflictTest {
         assertTrue("Companion tombstone written to PreferenceDao", prefMap.containsKey("tombstone:person:Charlie"))
         assertTrue("Trip tombstone written to PreferenceDao", prefMap.containsKey("tombstone:trip:Himalayas"))
         assertTrue("Subscription tombstone written to PreferenceDao", prefMap.containsKey("tombstone:subscription:sub_prime"))
-        assertEquals("Preference deleted tombstone written with null value", null, prefMap["syncable_key"]?.value)
-        assertEquals("Preference marked dirty for cloud deletion push", 1, prefMap["syncable_key"]?.dirty)
+        assertEquals("Preference deleted tombstone written with null value", null, prefMap["key_active_trip"]?.value)
+        assertEquals("Preference marked dirty for cloud deletion push", 1, prefMap["key_active_trip"]?.dirty)
 
         // Assert subscription cycles cascaded
         assertTrue("Subscription cycle cascaded on subscription deletion", h.cycleTable.isEmpty())
@@ -730,7 +730,7 @@ class ConfigTombstoneAndOfflineConflictTest {
         assertEquals(1, snapshot.subscriptions.size)
         assertTrue(snapshot.subscriptions[0].deleted && snapshot.subscriptions[0].id == "sub_prime")
         assertEquals(1, snapshot.preferences.size)
-        assertEquals("syncable_key", snapshot.preferences[0].key)
+        assertEquals("key_active_trip", snapshot.preferences[0].key)
         assertNull(snapshot.preferences[0].value)
 
         // 3. Plain sign out test: leaves all tombstones intact
@@ -742,7 +742,7 @@ class ConfigTombstoneAndOfflineConflictTest {
         val keysToRemove = prefMap.keys.filterNot { it in keptKeys }
         keysToRemove.forEach { h.prefDao.deletePreference(it) }
         assertTrue("Account wipe cleans all tombstones from preferences table", prefMap.keys.none { it.startsWith("tombstone:") })
-        assertFalse("Account wipe cleans deleted syncable preference", prefMap.containsKey("syncable_key"))
+        assertFalse("Account wipe cleans deleted syncable preference", prefMap.containsKey("key_active_trip"))
     }
 
     @Test
@@ -767,7 +767,7 @@ class ConfigTombstoneAndOfflineConflictTest {
         gateway.recordTombstone(ConfigConstants.TYPE_PERSON, "David", now)
         gateway.recordTombstone(ConfigConstants.TYPE_TRIP, "Kerala", now)
         gateway.recordTombstone(ConfigConstants.TYPE_SUBSCRIPTION, "sub_yt", now)
-        h.prefDao.setPreference(PreferenceEntity("my_pref", null, updatedAt = now, dirty = 1))
+        h.prefDao.setPreference(PreferenceEntity("key_default_account", null, updatedAt = now, dirty = 1))
 
         // Confirm push
         val pushResult = useCase.push()
@@ -780,12 +780,12 @@ class ConfigTombstoneAndOfflineConflictTest {
         assertTrue("Person deletion pushed to sheet", rows.any { it.type == ConfigConstants.TYPE_PERSON && it.key == "David" && it.deleted })
         assertTrue("Trip deletion pushed to sheet", rows.any { it.type == ConfigConstants.TYPE_TRIP && it.key == "Kerala" && it.deleted })
         assertTrue("Subscription deletion pushed to sheet", rows.any { it.type == ConfigConstants.TYPE_SUBSCRIPTION && it.key == "sub_yt" && it.deleted })
-        assertTrue("Pref deletion pushed to sheet", rows.any { it.type == ConfigConstants.TYPE_PREF && it.key == "my_pref" && it.deleted })
+        assertTrue("Pref deletion pushed to sheet", rows.any { it.type == ConfigConstants.TYPE_PREF && it.key == "key_default_account" && it.deleted })
 
         // Verify tombstones and null preferences were cleared locally in PreferenceDao
         val remainingPrefs = h.prefDao.getAllPreferences()
         assertTrue("Tombstones cleared from PreferenceDao after push", remainingPrefs.none { it.key.startsWith("tombstone:") })
-        assertTrue("Null preferences purged from PreferenceDao after push", remainingPrefs.none { it.key == "my_pref" })
+        assertTrue("Null preferences purged from PreferenceDao after push", remainingPrefs.none { it.key == "key_default_account" })
     }
 
     @Test

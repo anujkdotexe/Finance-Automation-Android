@@ -19,5 +19,9 @@ class InMemoryPreferenceDao : PreferenceDao {
     }
     override suspend fun clearAll() { rows.value = emptyMap() }
     override suspend fun getDirtyPreferences(): List<PreferenceEntity> = rows.value.values.filter { it.dirty == 1 }
-    override suspend fun markClean(keys: List<String>) {}
+    override suspend fun markClean(keys: List<String>) {
+        rows.value = rows.value.mapValues { (k, v) ->
+            if (k in keys) v.copy(dirty = 0) else v
+        }
+    }
 }
