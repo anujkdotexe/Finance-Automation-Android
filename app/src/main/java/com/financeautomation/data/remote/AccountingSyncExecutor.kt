@@ -1217,17 +1217,18 @@ open class AccountingSyncExecutor(
         sourceSpreadsheetId: String? = null,
         nextSpreadsheetId: String? = null
     ): Result<Unit> {
-        val otherSpreadsheetId = nextSpreadsheetId ?: sourceSpreadsheetId ?: plan.workbookId
-        val primaryYear = plan.appends.firstOrNull()?.let { parseMonthKey(it.tab)?.let { k -> k / 12 } }
-            ?: plan.edits.firstOrNull()?.let { parseMonthKey(it.tab)?.let { k -> k / 12 } }
+        val targetId = plan.workbookId ?: nextSpreadsheetId ?: spreadsheetId
+        val sourceId = if (targetId != spreadsheetId) spreadsheetId else (sourceSpreadsheetId ?: spreadsheetId)
 
         fun targetForTab(tab: String): String {
-            if (otherSpreadsheetId == null || otherSpreadsheetId == spreadsheetId) return spreadsheetId
-            val tabYear = parseMonthKey(tab)?.let { it / 12 }
-            return if (tabYear != null && primaryYear != null && tabYear != primaryYear) {
-                otherSpreadsheetId
+            if (sourceId == targetId) return targetId
+            val tabYear = parseMonthKey(tab)?.let { it / 12 } ?: return sourceId
+            val allYears = (plan.edits.mapNotNull { parseMonthKey(it.tab)?.let { k -> k / 12 } } +
+                plan.appends.mapNotNull { parseMonthKey(it.tab)?.let { k -> k / 12 } }).distinct().sorted()
+            return if (allYears.size > 1) {
+                if (tabYear > allYears.first()) targetId else sourceId
             } else {
-                spreadsheetId
+                targetId
             }
         }
 
