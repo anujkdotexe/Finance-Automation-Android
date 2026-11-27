@@ -189,7 +189,7 @@ class FakeSheetApplier(
         val url = call.url
         val body = call.body
 
-        if (forceFindRowError && method == "GET" && (url.contains("AF") || url.contains("AE"))) {
+        if (forceFindRowError && method == "GET" && (url.contains("AF") || url.contains("AE") || url.contains("AD4:AD") || url.contains("AC4:AC") || url.contains(":AD") || url.contains(":AC"))) {
             return 500 to """{"error":{"code":500,"message":"Simulated 500 read error"}}"""
         }
 

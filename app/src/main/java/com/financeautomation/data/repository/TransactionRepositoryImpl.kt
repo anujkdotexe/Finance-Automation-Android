@@ -832,11 +832,15 @@ class TransactionRepositoryImpl(
         }
     }
 
-    private suspend fun restoreFromSheet(id: String, req: com.financeautomation.domain.model.VoidExpenseRequest) {
+    private suspend fun restoreFromSheet(
+        id: String,
+        req: com.financeautomation.domain.model.VoidExpenseRequest
+    ): Result<Unit> {
         val tDao = resolveTransactionDao()
-        val current = tDao.getById(id) ?: return
-        val client = googleSheetsClient ?: return
-        val baseSpreadsheetId = reconcileSpreadsheetId() ?: preferencesRepository?.getSpreadsheetIdSync() ?: return
+        val current = tDao.getById(id) ?: return Result.Success(Unit)
+        val client = googleSheetsClient ?: return Result.Error(IllegalStateException("No GoogleSheetsClient"))
+        val baseSpreadsheetId = reconcileSpreadsheetId() ?: preferencesRepository?.getSpreadsheetIdSync()
+            ?: return Result.Error(IllegalStateException("No spreadsheet configured"))
         val txnYear = Instant.ofEpochMilli(current.timestamp).atZone(sheetTimeZone).year
         val yearSpreadsheetId = preferencesRepository?.getSpreadsheetIdForYearSync(txnYear)
         val spreadsheetId = if (!yearSpreadsheetId.isNullOrBlank()) yearSpreadsheetId else baseSpreadsheetId
@@ -847,15 +851,22 @@ class TransactionRepositoryImpl(
         var foundRow: Int? = null
 
         val expectedRowRes = findDebitRow(spreadsheetId, expectedTab, id)
-        if (expectedRowRes is Result.Success && expectedRowRes.data != null) {
+        if (expectedRowRes is Result.Error) {
+            return Result.Error(expectedRowRes.exception)
+        } else if (expectedRowRes is Result.Success && expectedRowRes.data != null) {
             foundTab = expectedTab
             foundRow = expectedRowRes.data
         } else {
             val tabsRes = client.getSheetTabsWithIds(spreadsheetId)
+            if (tabsRes is Result.Error) {
+                return Result.Error(tabsRes.exception)
+            }
             if (tabsRes is Result.Success) {
                 for (tab in tabsRes.data.keys.filter { it != expectedTab && MONTH_TAB_PATTERN.matches(it) }) {
                     val r = findDebitRow(spreadsheetId, tab, id)
-                    if (r is Result.Success && r.data != null) {
+                    if (r is Result.Error) {
+                        return Result.Error(r.exception)
+                    } else if (r is Result.Success && r.data != null) {
                         foundTab = tab
                         foundRow = r.data
                         break
@@ -869,10 +880,15 @@ class TransactionRepositoryImpl(
             val nextId = preferencesRepository?.getSpreadsheetIdForYearSync(nextYear)
             if (!nextId.isNullOrBlank()) {
                 val nextTabs = client.getSheetTabsWithIds(nextId)
+                if (nextTabs is Result.Error) {
+                    return Result.Error(nextTabs.exception)
+                }
                 if (nextTabs is Result.Success) {
                     for (tab in nextTabs.data.keys.filter { MONTH_TAB_PATTERN.matches(it) }) {
                         val r = findDebitRow(nextId, tab, id)
-                        if (r is Result.Success && r.data != null) {
+                        if (r is Result.Error) {
+                            return Result.Error(r.exception)
+                        } else if (r is Result.Success && r.data != null) {
                             foundSpreadsheetId = nextId
                             foundTab = tab
                             foundRow = r.data
@@ -883,12 +899,23 @@ class TransactionRepositoryImpl(
             }
         }
 
-        if (foundTab == null) return
+        if (foundTab == null) {
+            // Not found on sheet: distinct from "could not read"
+            return Result.Success(Unit)
+        }
 
         val snapRes = client.readLedgerSnapshot(foundSpreadsheetId) { it.equals(foundTab, ignoreCase = true) }
-        if (snapRes !is Result.Success) return
-        val month = snapRes.data.monthTabs.firstOrNull { it.tabName.equals(foundTab, ignoreCase = true) } ?: return
-        val sheetDebit = month.debits.firstOrNull { it.uuid.equals(id, ignoreCase = true) || it.rowNumber == foundRow } ?: return
+        if (snapRes is Result.Error) {
+            return Result.Error(snapRes.exception)
+        }
+        val snapshot = (snapRes as? Result.Success)?.data
+        if (snapshot == null || !snapshot.isComplete) {
+            return Result.Error(java.io.IOException("Sheet snapshot read was incomplete"))
+        }
+        val month = snapshot.monthTabs.firstOrNull { it.tabName.equals(foundTab, ignoreCase = true) }
+            ?: return Result.Success(Unit)
+        val sheetDebit = month.debits.firstOrNull { it.uuid.equals(id, ignoreCase = true) || it.rowNumber == foundRow }
+            ?: return Result.Success(Unit)
 
         applySheetDebit(id, sheetDebit)
 
@@ -909,10 +936,14 @@ class TransactionRepositoryImpl(
                 }
             }
         }
+        return Result.Success(Unit)
     }
 
     /** Puts the entry and its debt back as they were before a void that will not reach the sheet. */
-    private suspend fun restoreBeforeVoid(id: String, req: com.financeautomation.domain.model.VoidExpenseRequest) {
+    private suspend fun restoreBeforeVoid(
+        id: String,
+        req: com.financeautomation.domain.model.VoidExpenseRequest
+    ): Result<Unit> {
         val prior = req.prior
         if (prior != null) {
             val tDao = resolveTransactionDao()
@@ -939,12 +970,12 @@ class TransactionRepositoryImpl(
                     )
                 }
             }
-            return
+            return Result.Success(Unit)
         }
 
         // Older build void has no saved prior state (req.prior == null).
         // Read the values directly from the sheet (never guess), also for months outside current reconcile window.
-        restoreFromSheet(id, req)
+        return restoreFromSheet(id, req)
     }
 
     /** The sheet refused the void: the local rows go back, the debt takes the sheet's values, the user is told. */
@@ -952,13 +983,17 @@ class TransactionRepositoryImpl(
         id: String,
         req: com.financeautomation.domain.model.VoidExpenseRequest,
         blocked: VoidDelivery.Blocked
-    ) {
-        if (req.prior != null) {
+    ): Result<Unit> {
+        val restoreRes = if (req.prior != null) {
             restoreBeforeVoid(id, req)
         } else if (blocked.debit != null) {
             applySheetDebit(id, blocked.debit)
+            Result.Success(Unit)
         } else {
             restoreBeforeVoid(id, req)
+        }
+        if (restoreRes is Result.Error) {
+            return restoreRes
         }
         val onSheet = blocked.debt?.candidate
         if (onSheet != null) {
@@ -976,6 +1011,7 @@ class TransactionRepositoryImpl(
         }
         preferencesRepository?.setPreference(PreferencesRepository.KEY_VOID_BLOCKED_NOTICE, blocked.reason.name, isDirty = false)
         Diagnostics.record("VoidFriendPaid", "Void blocked at sync: reason=${blocked.reason.name}")
+        return Result.Success(Unit)
     }
 
     override suspend fun takeVoidBlockedNotice(): com.financeautomation.domain.model.VoidDecision.BlockReason? =
@@ -2757,8 +2793,13 @@ class TransactionRepositoryImpl(
                                 if (outcome.wrote) syncedCount++
                             }
                             is VoidDelivery.Blocked -> {
-                                undoBlockedVoid(txn.id, voidReq, outcome)
-                                syncQueueDao.delete(item)
+                                val undoRes = undoBlockedVoid(txn.id, voidReq, outcome)
+                                if (undoRes is Result.Error) {
+                                    val err = undoRes.exception
+                                    if (failItem(item, txn, err, st)) break else continue
+                                } else {
+                                    syncQueueDao.delete(item)
+                                }
                             }
                             is VoidDelivery.Failed -> {
                                 if (failItem(item, txn, outcome.error, st)) break else continue
@@ -3701,7 +3742,12 @@ class TransactionRepositoryImpl(
             qDao.getById(item.id)?.status == SyncQueueEntity.STATUS_FAILED
         ) {
             // Until a retry succeeds the sheet still shows the entry, so this device shows it too
-            restoreBeforeVoid(item.transactionId, AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson))
+            val res = restoreBeforeVoid(item.transactionId, AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson))
+            if (res is Result.Error) {
+                val kind = SyncErrorKind.fromThrowable(res.exception).name
+                val detail = "Could not restore from sheet: ${res.exception.message ?: res.exception.javaClass.simpleName}"
+                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+            }
         }
         return stopRun
     }
