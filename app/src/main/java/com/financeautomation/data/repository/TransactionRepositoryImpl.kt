@@ -33,6 +33,8 @@ import com.financeautomation.data.remote.AccountingRequestJsonAdapter
 import com.financeautomation.data.remote.AccountingSyncExecutor
 import com.financeautomation.data.remote.GoogleDriveApiException
 import com.financeautomation.data.remote.GoogleSheetsClient
+import com.financeautomation.data.remote.LedgerWorkbookSnapshot
+import com.financeautomation.data.remote.MonthTabSnapshot
 import com.financeautomation.data.remote.SheetsReadGate
 import com.financeautomation.data.remote.isRetryable
 import com.financeautomation.data.remote.isRunWideBackoff
@@ -583,14 +585,16 @@ class TransactionRepositoryImpl(
             }
         }
         val tabDebts = month?.payables.orEmpty()
-        // A carried debt lives on in later tabs, which are then read too. Another year's workbook is never read: one
-        // write cannot change two workbooks, so a debt carried there cannot be matched and the void is refused.
-        val receivableCarried = isCarriedStatus(sheetDebit?.status)
-        val debtCarried = isCarriedStatus(exact?.candidate?.repaymentStatus) ||
+        // A carried debt lives on in later tabs, which are then read too.
+        // Across years, next year's workbook is read if the debt reaches December.
+        val wasReceivableCarried = isCarriedStatus(sheetDebit?.status) ||
+            (sheetDebit?.status.equals("Void", ignoreCase = true) && isCarriedStatus(req.prior?.status))
+        val wasDebtCarried = isCarriedStatus(exact?.candidate?.repaymentStatus) ||
+            (exact?.candidate?.repaymentStatus.equals("Void", ignoreCase = true) && isCarriedStatus(req.prior?.debtStatus)) ||
             tabDebts.any { isCarriedStatus(it.repaymentStatus) }
         val goneAfterCarry = targetRow == null && isCarriedStatus(req.prior?.status)
         val voidKey = com.financeautomation.data.remote.AccountingSyncExecutor.parseMonthKey(voidTab)
-        val laterMonths = if ((receivableCarried || debtCarried || goneAfterCarry) && voidKey != null) {
+        val laterMonths = if ((wasReceivableCarried || wasDebtCarried || goneAfterCarry) && voidKey != null) {
             val later = sheets.readLedgerSnapshot(voidSpreadsheetId) { tab ->
                 val key = com.financeautomation.data.remote.AccountingSyncExecutor.parseMonthKey(tab)
                 key != null && key >= voidKey
@@ -602,7 +606,51 @@ class TransactionRepositoryImpl(
         } else {
             emptyList()
         }
-        val laterDebts = laterMonths.flatMap { m -> m.payables.map { it.toChainRow(m.tabName) } }
+
+        val reachesNextYear = voidKey != null && (wasReceivableCarried || wasDebtCarried || goneAfterCarry) && (
+            (voidKey % 12 == 11) || laterMonths.any { m ->
+                val k = com.financeautomation.data.remote.AccountingSyncExecutor.parseMonthKey(m.tabName)
+                k != null && k % 12 == 11 && (
+                    m.debits.any { isCarriedStatus(it.status) || (it.status.equals("Void", ignoreCase = true) && it.description.startsWith("[Void] [Carried from")) } ||
+                    m.payables.any { isCarriedStatus(it.repaymentStatus) || (it.repaymentStatus.equals("Void", ignoreCase = true) && it.whatFor.startsWith("[Void] [Carried from")) }
+                )
+            }
+        )
+
+        var nextSpreadsheetId: String? = null
+        var nextSnap: LedgerWorkbookSnapshot? = null
+        if (reachesNextYear) {
+            val nextYear = (voidKey!! / 12) + 1
+            var nextId = preferencesRepository?.getSpreadsheetIdForYearSync(nextYear)
+            if (nextId.isNullOrBlank()) {
+                val foundNext = workbookResolver?.findExisting(nextYear)
+                nextId = foundNext?.orFail()
+            }
+            if (!nextId.isNullOrBlank()) {
+                nextSpreadsheetId = nextId
+                val snap = sheets.readLedgerSnapshot(nextId).orFail()
+                if (!snap.isComplete) {
+                    return VoidDelivery.Failed(java.io.IOException("The sheet read was incomplete; the void was not applied"))
+                }
+                nextSnap = snap
+            }
+        }
+
+        val allLaterMonths = if (nextSnap != null) {
+            laterMonths + nextSnap.monthTabs
+        } else {
+            laterMonths
+        }
+        val laterDebts = allLaterMonths.flatMap { m -> m.payables.map { it.toChainRow(m.tabName) } }
+        val laterDebits = allLaterMonths.flatMap { m -> m.debits.map { it.toChainRow(m.tabName) } }
+
+        fun workbookForTab(tab: String): String {
+            if (nextSpreadsheetId != null && nextSnap?.monthTabs?.any { it.tabName.equals(tab, ignoreCase = true) } == true) {
+                return nextSpreadsheetId
+            }
+            return voidSpreadsheetId
+        }
+
         val decision = com.financeautomation.domain.usecase.VoidDecisionEngine.decide(
             expenseTotal = expenseTotal,
             expenseId = txn.id,
@@ -641,14 +689,38 @@ class TransactionRepositoryImpl(
         }
         // A split expense whose receivable was carried is voided only together with the copy the friend still owes on
         var receivableCopies = emptyList<com.financeautomation.domain.usecase.ChainRow>()
-        if (receivableCarried && sheetDebit != null) {
-            val owed = sheetDebit.owedToMe
-            val resolution = if (kotlin.math.abs(owed - (sheetDebit.totalAmount - sheetDebit.myShare)) >= 0.02) {
+        if (wasReceivableCarried && sheetDebit != null) {
+            val isAlreadyVoid = sheetDebit.status.equals("Void", ignoreCase = true)
+            val owed = if (isAlreadyVoid && req.prior?.owedToMe != null) {
+                req.prior.owedToMe
+            } else {
+                sheetDebit.owedToMe
+            }
+            val origTotal = if (isAlreadyVoid && req.prior?.totalAmount != null) {
+                req.prior.totalAmount
+            } else {
+                sheetDebit.totalAmount
+            }
+            val origMyShare = if (isAlreadyVoid && req.prior?.myShare != null) {
+                req.prior.myShare
+            } else {
+                sheetDebit.myShare
+            }
+            val origRow = if (isAlreadyVoid) {
+                sheetDebit.toChainRow(voidTab).copy(
+                    amount = owed,
+                    status = req.prior?.status ?: "Carried Fwd",
+                    text = req.prior?.merchant ?: sheetDebit.description.removePrefix("[Void] ")
+                )
+            } else {
+                sheetDebit.toChainRow(voidTab)
+            }
+            val resolution = if (kotlin.math.abs(owed - (origTotal - origMyShare)) >= 0.02) {
                 com.financeautomation.domain.usecase.CarriedResolution.Touched
             } else {
                 com.financeautomation.domain.usecase.CarriedDebtChain.resolve(
-                    sheetDebit.toChainRow(voidTab),
-                    laterMonths.flatMap { m -> m.debits.map { it.toChainRow(m.tabName) } },
+                    origRow,
+                    laterDebits,
                     owed
                 )
             }
@@ -666,7 +738,7 @@ class TransactionRepositoryImpl(
             val text = com.financeautomation.domain.usecase.CarriedCopies.stripPrefixes(
                 (req.prior?.merchant ?: txn.merchant).removePrefix("[Void] ")
             )
-            val openCopy = laterMonths.flatMap { it.debits }.any {
+            val openCopy = allLaterMonths.flatMap { it.debits }.any {
                 it.status.equals("Pending", ignoreCase = true) && it.dateSerial == txn.dateSerial &&
                     com.financeautomation.domain.usecase.CarriedCopies.stripPrefixes(it.description)
                         .equals(text, ignoreCase = true)
@@ -682,7 +754,8 @@ class TransactionRepositoryImpl(
         val debtsToVoid = mutableListOf<SheetDebt>()
         debtToVoid?.let { debtsToVoid.add(it) }
         for (copy in debtCopies) {
-            val isV1 = payableRowIsV1(sheets, voidSpreadsheetId, copy.tab, copy.row, copy.uuid)
+            val targetWb = workbookForTab(copy.tab)
+            val isV1 = payableRowIsV1(sheets, targetWb, copy.tab, copy.row, copy.uuid)
             val candidate = com.financeautomation.domain.usecase.PayableCandidate(
                 uuid = copy.uuid, paidBy = copy.party, whatFor = copy.text, amountIOwe = copy.amount,
                 repaymentStatus = copy.status, dateIncurredSerial = copy.dateSerial, timeSerial = copy.timeSerial,
@@ -692,39 +765,81 @@ class TransactionRepositoryImpl(
         }
         val receivableLayouts = mutableListOf<Pair<com.financeautomation.domain.usecase.ChainRow, Boolean>>()
         for (copy in receivableCopies) {
-            receivableLayouts.add(copy to debitRowIsV1(sheets, voidSpreadsheetId, copy.tab, copy.row, copy.uuid))
+            val targetWb = workbookForTab(copy.tab)
+            receivableLayouts.add(copy to debitRowIsV1(sheets, targetWb, copy.tab, copy.row, copy.uuid))
         }
         // The decision did not block, so any debt noted for this expense is voided now, already void or gone
         val localDebtIds = (listOfNotNull(req.linkedPayableId, exact?.candidate?.uuid) +
             debtsToVoid.map { it.candidate.uuid }).filter { it.isNotBlank() }.toSet()
         val copyExpenseIds = receivableCopies.map { it.uuid }.filter { it.isNotBlank() }.toSet()
 
-        // 4. One write call, so the expense and its debt change together or not at all
+        val distinctWbs = listOfNotNull(voidSpreadsheetId, nextSpreadsheetId).distinct()
+
+        fun isWorkbookAlreadyVoided(wb: String, wbEdits: List<CellEdit>): Boolean {
+            val monthsForWb = if (wb == voidSpreadsheetId) {
+                listOfNotNull(month) + laterMonths
+            } else {
+                nextSnap?.monthTabs.orEmpty()
+            }
+            return wbEdits.all { edit ->
+                val mTab = monthsForWb.find { it.tabName.equals(edit.tab, ignoreCase = true) } ?: return@all false
+                val debit = mTab.debits.find { it.rowNumber == edit.row }
+                if (debit != null) {
+                    debit.status.equals("Void", ignoreCase = true) &&
+                        debit.description.startsWith("[Void] ") &&
+                        kotlin.math.abs(debit.owedToMe) < 0.01
+                } else {
+                    val payable = mTab.payables.find { it.rowNumber == edit.row }
+                    if (payable != null) {
+                        payable.repaymentStatus.equals("Void", ignoreCase = true) &&
+                            payable.whatFor.startsWith("[Void] ") &&
+                            kotlin.math.abs(payable.amountIOwe) < 0.01
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+
+        // 4. Writes across target workbooks, judging each workbook separately so retries do not get stuck
         val wrote: Boolean
         if (req.deleteSheetRow) {
-            val ranges = mutableListOf<String>()
+            val ranges = mutableListOf<Pair<String, String>>()
             if (targetRow != null) {
-                ranges.add(if (debitIsV1) "'$voidTab'!A$targetRow:K$targetRow" else "'$voidTab'!A$targetRow:L$targetRow")
+                val end = if (debitIsV1) "K" else "L"
+                ranges.add(voidSpreadsheetId to "'$voidTab'!A$targetRow:$end$targetRow")
                 val idColumn = if (debitIsV1) SheetSchemaConstants.COL_LETTER_DEBIT_UUID_V1 else SheetSchemaConstants.COL_LETTER_DEBIT_UUID
-                ranges.add("'$voidTab'!$idColumn$targetRow")
+                ranges.add(voidSpreadsheetId to "'$voidTab'!$idColumn$targetRow")
             }
             for (debt in debtsToVoid) {
+                val wb = workbookForTab(debt.tab)
                 val tab = debt.tab
                 val row = debt.row
-                ranges.add(if (debt.isV1) "'$tab'!V$row:AB$row" else "'$tab'!W$row:AC$row")
+                val start = if (debt.isV1) "V" else "W"
+                val end = if (debt.isV1) "AB" else "AC"
+                ranges.add(wb to "'$tab'!$start$row:$end$row")
                 val idColumn = if (debt.isV1) SheetSchemaConstants.COL_LETTER_PAYABLE_UUID_V1 else SheetSchemaConstants.COL_LETTER_PAYABLE_UUID
-                ranges.add("'$tab'!$idColumn$row")
+                ranges.add(wb to "'$tab'!$idColumn$row")
             }
             for ((copy, isV1) in receivableLayouts) {
+                val wb = workbookForTab(copy.tab)
                 val end = if (isV1) "K" else "L"
-                ranges.add("'${copy.tab}'!A${copy.row}:$end${copy.row}")
+                ranges.add(wb to "'${copy.tab}'!A${copy.row}:$end${copy.row}")
                 val idColumn = if (isV1) SheetSchemaConstants.COL_LETTER_DEBIT_UUID_V1 else SheetSchemaConstants.COL_LETTER_DEBIT_UUID
-                ranges.add("'${copy.tab}'!$idColumn${copy.row}")
+                ranges.add(wb to "'${copy.tab}'!$idColumn${copy.row}")
             }
-            wrote = ranges.isNotEmpty()
-            if (wrote) sheets.batchClearValues(voidSpreadsheetId, ranges).orFail()
+            val rangesByWb = ranges.groupBy({ it.first }, { it.second })
+            var anyWrote = false
+            for (wb in distinctWbs) {
+                val wbRanges = rangesByWb[wb].orEmpty()
+                if (wbRanges.isNotEmpty()) {
+                    sheets.batchClearValues(wb, wbRanges).orFail()
+                    anyWrote = true
+                }
+            }
+            wrote = anyWrote
         } else {
-            val edits = mutableListOf<CellEdit>()
+            val edits = mutableListOf<Pair<String, CellEdit>>()
             if (targetRow != null) {
                 val debit = LedgerDebit(
                     tab = voidTab,
@@ -742,14 +857,15 @@ class TransactionRepositoryImpl(
                     owed = txn.owedToMe,
                     status = txn.status.value
                 )
-                edits.addAll(voidTransactionUseCase.voidDebit(debit).edits)
+                voidTransactionUseCase.voidDebit(debit).edits.forEach { edits.add(voidSpreadsheetId to it) }
             }
             for (debt in debtsToVoid) {
+                val wb = workbookForTab(debt.tab)
                 val whatFor = debt.candidate.whatFor.removePrefix("[Void] ").trim()
                 if (debt.isV1) {
-                    edits.add(CellEdit(tab = debt.tab, row = debt.row, column = "Y", value = "[Void] $whatFor"))
-                    edits.add(CellEdit(tab = debt.tab, row = debt.row, column = "Z", value = 0.0))
-                    edits.add(CellEdit(tab = debt.tab, row = debt.row, column = "AB", value = "Void"))
+                    edits.add(wb to CellEdit(tab = debt.tab, row = debt.row, column = "Y", value = "[Void] $whatFor"))
+                    edits.add(wb to CellEdit(tab = debt.tab, row = debt.row, column = "Z", value = 0.0))
+                    edits.add(wb to CellEdit(tab = debt.tab, row = debt.row, column = "AB", value = "Void"))
                 } else {
                     val payable = LedgerPayable(
                         tab = debt.tab,
@@ -763,23 +879,30 @@ class TransactionRepositoryImpl(
                         dateRepaidSerial = null,
                         status = debt.candidate.repaymentStatus
                     )
-                    edits.addAll(voidTransactionUseCase.voidPayable(payable).edits)
+                    voidTransactionUseCase.voidPayable(payable).edits.forEach { edits.add(wb to it) }
                 }
             }
             for (copy in receivableCopies) {
+                val wb = workbookForTab(copy.tab)
                 val row = LedgerDebit(
                     tab = copy.tab, row = copy.row, uuid = copy.uuid, dateSerial = copy.dateSerial,
                     timeSerial = copy.timeSerial, account = txn.account, item = copy.text, tripTag = txn.tripTag,
                     category = txn.category, total = copy.amount, companions = copy.party, myShare = 0.0,
                     owed = copy.amount, status = copy.status
                 )
-                edits.addAll(voidTransactionUseCase.voidDebit(row).edits)
+                voidTransactionUseCase.voidDebit(row).edits.forEach { edits.add(wb to it) }
             }
-            wrote = edits.isNotEmpty()
-            if (wrote) {
-                val updates = edits.associate { "'${it.tab}'!${it.column}${it.row}" to listOf(listOf(it.value)) }
-                sheets.batchUpdateValues(voidSpreadsheetId, updates).orFail()
+            val editsByWb = edits.groupBy({ it.first }, { it.second })
+            var anyWrote = false
+            for (wb in distinctWbs) {
+                val wbEdits = editsByWb[wb].orEmpty()
+                if (wbEdits.isEmpty()) continue
+                if (isWorkbookAlreadyVoided(wb, wbEdits)) continue
+                val updates = wbEdits.associate { "'${it.tab}'!${it.column}${it.row}" to listOf(listOf(it.value)) }
+                sheets.batchUpdateValues(wb, updates).orFail()
+                anyWrote = true
             }
+            wrote = anyWrote
         }
         return VoidDelivery.Done(wrote, localDebtIds, targetRow, copyExpenseIds)
     }

@@ -40,7 +40,7 @@ class CarriedDebtVoidTest {
 
     private val now = Instant.parse("2026-11-22T10:00:00Z").toEpochMilli()
     private val october = Instant.parse("2026-10-20T10:00:00Z").toEpochMilli()
-    private val sheet = FakeSheetApplier(mutableListOf("Oct26", "Nov26", "Config", "Subscriptions", "Trips"))
+    private val sheet = FakeSheetApplier(mutableListOf("Oct26", "Nov26", "Dec26", "Config", "Subscriptions", "Trips"))
     private val tDao = InMemoryTransactionDao()
     private val qDao = InMemoryQueueDao()
     private val pDao = InMemoryPayableDao()
@@ -368,5 +368,156 @@ class CarriedDebtVoidTest {
         assertEquals("Void", cell("Nov26", c.copyRow, "K"))
         val restoredCopy = tDao.getById(copy.id)
         assertEquals(TransactionStatus.VOID.value, restoredCopy?.status)
+    }
+
+    private fun setRow(tab: String, row: Int, values: List<Any?>) {
+        values.forEachIndexed { idx, v ->
+            if (v != null) sheet.setCell(tab, row, idx + 1, v)
+        }
+    }
+
+    @Test
+    fun chainOfTwoOrMoreCopiesIsVoided() = runBlocking {
+        val octSerial = DateSerialUtils.toDateSerial(october)
+        val origId = "txn_chain_orig"
+        val copy1Id = "txn_chain_copy1"
+        val copy2Id = "txn_chain_copy2"
+
+        // Set up 2-hop chain on sheet: Oct26 -> Nov26 -> Dec26
+        // Oct26: original row (Carried Fwd)
+        setRow("Oct26", 4, listOf(
+            octSerial, 0.5, "Cash", "Villa", null, "Travel", 1000.0, "Asha", 400.0, 600.0, "Carried Fwd", null
+        ))
+        sheet.setCell("Oct26", 4, SheetSchemaConstants.columnIndex(SheetSchemaConstants.COL_LETTER_DEBIT_UUID) + 1, origId)
+
+        // Nov26: copy 1 (Carried Fwd)
+        setRow("Nov26", 4, listOf(
+            octSerial, 0.5, "Cash", "[Carried from Oct26] Villa", null, "Travel", 600.0, "Asha", 0.0, 600.0, "Carried Fwd", null
+        ))
+        sheet.setCell("Nov26", 4, SheetSchemaConstants.columnIndex(SheetSchemaConstants.COL_LETTER_DEBIT_UUID) + 1, copy1Id)
+
+        // Dec26: copy 2 (Pending)
+        setRow("Dec26", 4, listOf(
+            octSerial, 0.5, "Cash", "[Carried from Nov26] Villa", null, "Travel", 600.0, "Asha", 0.0, 600.0, "Pending", null
+        ))
+        sheet.setCell("Dec26", 4, SheetSchemaConstants.columnIndex(SheetSchemaConstants.COL_LETTER_DEBIT_UUID) + 1, copy2Id)
+
+        // Local Room entries
+        tDao.insert(com.financeautomation.data.local.entity.TransactionEntity(
+            id = origId, timestamp = october, dateSerial = octSerial, timeSerial = 0.5,
+            account = "Cash", merchant = "Villa", category = "Travel", totalAmount = 1000.0,
+            companions = "Asha", myShare = 400.0, owedToMe = 600.0, status = "Carried Fwd",
+            syncState = SyncState.SYNCED.name, reviewState = ReviewState.CONFIRMED.name, sheetRowIndex = 4
+        ))
+        tDao.insert(com.financeautomation.data.local.entity.TransactionEntity(
+            id = copy1Id, timestamp = october, dateSerial = octSerial, timeSerial = 0.5,
+            account = "Cash", merchant = "[Carried from Oct26] Villa", category = "Travel", totalAmount = 600.0,
+            companions = "Asha", myShare = 0.0, owedToMe = 600.0, status = "Carried Fwd",
+            syncState = SyncState.SYNCED.name, reviewState = ReviewState.CONFIRMED.name, sheetRowIndex = 4
+        ))
+        tDao.insert(com.financeautomation.data.local.entity.TransactionEntity(
+            id = copy2Id, timestamp = october, dateSerial = octSerial, timeSerial = 0.5,
+            account = "Cash", merchant = "[Carried from Nov26] Villa", category = "Travel", totalAmount = 600.0,
+            companions = "Asha", myShare = 0.0, owedToMe = 600.0, status = "Pending",
+            syncState = SyncState.SYNCED.name, reviewState = ReviewState.CONFIRMED.name, sheetRowIndex = 4
+        ))
+
+        // Void original
+        val voidRes = repo.voidTransaction(origId, deleteSheetRow = false)
+        assertTrue("Voiding original must succeed", voidRes is Result.Success)
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // All 3 rows across the chain must be Void on sheet
+        assertEquals("Void", cell("Oct26", 4, "K"))
+        assertEquals("Void", cell("Nov26", 4, "K"))
+        assertEquals("Void", cell("Dec26", 4, "K"))
+
+        // Owed amounts zeroed out on sheet copies
+        assertEquals(0.0, cell("Nov26", 4, "J").toString().toDouble(), 0.001)
+        assertEquals(0.0, cell("Dec26", 4, "J").toString().toDouble(), 0.001)
+
+        // Local entries voided
+        assertEquals(TransactionStatus.VOID.value, tDao.getById(origId)?.status)
+        assertEquals(TransactionStatus.VOID.value, tDao.getById(copy1Id)?.status)
+        assertEquals(TransactionStatus.VOID.value, tDao.getById(copy2Id)?.status)
+    }
+
+    @Test
+    fun partlyRepaidCopyInChainBlocksVoid() = runBlocking {
+        val octSerial = DateSerialUtils.toDateSerial(october)
+        val origId = "txn_repaid_orig"
+        val copy1Id = "txn_repaid_copy1"
+        val copy2Id = "txn_repaid_copy2"
+
+        // Set up 2-hop chain where copy 2 was partially repaid (300 instead of 600)
+        setRow("Oct26", 4, listOf(
+            octSerial, 0.5, "Cash", "Villa", null, "Travel", 1000.0, "Asha", 400.0, 600.0, "Carried Fwd", null
+        ))
+        sheet.setCell("Oct26", 4, SheetSchemaConstants.columnIndex(SheetSchemaConstants.COL_LETTER_DEBIT_UUID) + 1, origId)
+
+        setRow("Nov26", 4, listOf(
+            octSerial, 0.5, "Cash", "[Carried from Oct26] Villa", null, "Travel", 600.0, "Asha", 0.0, 600.0, "Carried Fwd", null
+        ))
+        sheet.setCell("Nov26", 4, SheetSchemaConstants.columnIndex(SheetSchemaConstants.COL_LETTER_DEBIT_UUID) + 1, copy1Id)
+
+        // Copy 2 was partially repaid: owed is now 300
+        setRow("Dec26", 4, listOf(
+            octSerial, 0.5, "Cash", "[Carried from Nov26] Villa", null, "Travel", 600.0, "Asha", 0.0, 300.0, "Pending", null
+        ))
+        sheet.setCell("Dec26", 4, SheetSchemaConstants.columnIndex(SheetSchemaConstants.COL_LETTER_DEBIT_UUID) + 1, copy2Id)
+
+        tDao.insert(com.financeautomation.data.local.entity.TransactionEntity(
+            id = origId, timestamp = october, dateSerial = octSerial, timeSerial = 0.5,
+            account = "Cash", merchant = "Villa", category = "Travel", totalAmount = 1000.0,
+            companions = "Asha", myShare = 400.0, owedToMe = 600.0, status = "Carried Fwd",
+            syncState = SyncState.SYNCED.name, reviewState = ReviewState.CONFIRMED.name, sheetRowIndex = 4
+        ))
+
+        val beforeOct = cell("Oct26", 4, "K")
+        val beforeNov = cell("Nov26", 4, "K")
+        val beforeDec = cell("Dec26", 4, "K")
+
+        repo.voidTransaction(origId, deleteSheetRow = false)
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // The void must be blocked: sheet stays untouched
+        assertEquals(beforeOct, cell("Oct26", 4, "K"))
+        assertEquals(beforeNov, cell("Nov26", 4, "K"))
+        assertEquals(beforeDec, cell("Dec26", 4, "K"))
+    }
+
+    @Test
+    fun afterwardsNewCarryForwardDoesNotBringVoidedDebtBack() = runBlocking {
+        val c = carriedSplit()
+        repo.voidTransaction(c.expenseId, deleteSheetRow = false)
+        repo.syncPendingTransactions(userInitiated = true)
+
+        assertEquals("Void", cell("Oct26", c.originalRow, "K"))
+        assertEquals("Void", cell("Nov26", c.copyRow, "K"))
+
+        // Run carry forward from Nov26 into Dec26 using CarryForwardUseCase directly
+        val snap = (sheet.client().readLedgerSnapshot("test_sheet_id") as Result.Success).data
+        val novTab = snap.monthTabs.first { it.tabName == "Nov26" }
+
+        val novDebits = novTab.debits.map {
+            com.financeautomation.domain.model.LedgerDebit(
+                tab = "Nov26", row = it.rowNumber, uuid = it.uuid, dateSerial = it.dateSerial,
+                timeSerial = it.timeSerial, account = it.account, item = it.description,
+                tripTag = it.tripTag, category = it.category, total = it.totalAmount,
+                companions = it.companions, myShare = it.myShare, owed = it.owedToMe, status = it.status
+            )
+        }
+        val result = com.financeautomation.domain.usecase.CarryForwardUseCase()(
+            targetTab = "Dec26",
+            sourceTab = "Nov26",
+            targetDebits = emptyList(),
+            targetPayables = emptyList(),
+            sourceDebits = novDebits,
+            sourcePayables = emptyList()
+        )
+
+        // The voided debt must NOT be carried forward into Dec26!
+        assertTrue("No appends should be created for voided debt", result.plan.appends.isEmpty())
+        assertTrue("No edits should be created for voided debt", result.plan.edits.isEmpty())
     }
 }
