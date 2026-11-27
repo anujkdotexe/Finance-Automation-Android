@@ -2198,8 +2198,11 @@ class TransactionRepositoryImpl(
 
             val pendingItems = syncQueueDao.getPendingQueueFifo(maxRetries = MAX_SYNC_RETRIES)
             if (pendingItems.isEmpty()) {
-                reconcileIfDue(userInitiated, queueHadWork = false)
-                return@withSyncLock Result.Success(0)
+                val recRes = reconcileIfDue(userInitiated, queueHadWork = false)
+                return@withSyncLock when (recRes) {
+                    is Result.Error -> Result.Error(recRes.exception)
+                    else -> Result.Success(0)
+                }
             }
 
             val accounts = accountRepository?.getAllAccounts(includeArchived = false)?.map { it.name } ?: emptyList()
@@ -2821,9 +2824,15 @@ class TransactionRepositoryImpl(
             } else if (st.transportFailure) {
                 Result.Error(com.financeautomation.data.remote.GoogleSheetsException("Transport failure occurred during synchronization; scheduled for exponential backoff retry"))
             } else {
-                reconcileIfDue(userInitiated, queueHadWork = syncedCount > 0)
-                preferencesRepository?.setLastSyncTimestamp(clock())
-                Result.Success(syncedCount)
+                val recRes = reconcileIfDue(userInitiated, queueHadWork = syncedCount > 0)
+                if (syncedCount > 0) {
+                    preferencesRepository?.setLastSyncTimestamp(clock())
+                }
+                if (syncedCount == 0 && recRes is Result.Error) {
+                    Result.Error(recRes.exception)
+                } else {
+                    Result.Success(syncedCount)
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -2853,18 +2862,20 @@ class TransactionRepositoryImpl(
      * Runs a reconcile only when it is worth the read quota: the minimum interval has passed (a user action may bypass
      * it once a minute), and either this run delivered queue items or the Drive modified time changed.
      */
-    private suspend fun reconcileIfDue(force: Boolean, queueHadWork: Boolean) {
-        if (!readGate.canRun(RECONCILE_KEY, SheetsReadGate.RECONCILE_INTERVAL_MS, force)) return
-        val id = reconcileSpreadsheetId() ?: return
+    private suspend fun reconcileIfDue(force: Boolean, queueHadWork: Boolean): Result<Int>? {
+        if (!readGate.canRun(RECONCILE_KEY, SheetsReadGate.RECONCILE_INTERVAL_MS, force)) return null
+        val id = reconcileSpreadsheetId() ?: return null
         val provider = modifiedTimeProvider
         var modified: String? = null
         if (provider != null) {
             modified = (provider(id) as? Result.Success)?.data
             val unchanged = modified != null && modified == lastSeenModified[id]
-            if (unchanged && !queueHadWork && !force) return
+            if (unchanged && !queueHadWork && !force) return null
         }
-        if (!readGate.tryAcquire(RECONCILE_KEY, SheetsReadGate.RECONCILE_INTERVAL_MS, force)) return
-        if (reconcileWithSheet(id) is Result.Success && modified != null) lastSeenModified[id] = modified
+        if (!readGate.tryAcquire(RECONCILE_KEY, SheetsReadGate.RECONCILE_INTERVAL_MS, force)) return null
+        val res = reconcileWithSheet(id)
+        if (res is Result.Success && modified != null) lastSeenModified[id] = modified
+        return res
     }
 
     override suspend fun reconcileAllMonths(): Result<Int> = withContext(ioDispatcher) {
