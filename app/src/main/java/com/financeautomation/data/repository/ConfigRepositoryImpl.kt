@@ -228,7 +228,56 @@ class ConfigRepositoryImpl(
                 if (updateRes is Result.Error) throw updateRes.exception
             }
 
+            val localRowsToClear = mutableListOf<String>()
+            for (i in existingCells.indices) {
+                if (i < 2) continue
+                val row = existingCells[i]
+                val type = row.getOrNull(0)?.toString()?.trim().orEmpty()
+                val key = row.getOrNull(1)?.toString()?.trim().orEmpty()
+                if (type.equals(ConfigConstants.TYPE_PREF, ignoreCase = true) || type.equals("preference", ignoreCase = true)) {
+                    if (ConfigConstants.isLocalOnlyPref(key)) {
+                        val rowIndex = i + 1
+                        localRowsToClear.add("'${ConfigConstants.CONFIG_TAB_NAME}'!A$rowIndex:I$rowIndex")
+                    }
+                }
+            }
+            if (localRowsToClear.isNotEmpty()) {
+                Diagnostics.record("ConfigRepositoryImpl", "CONFIG_CLEARED_LOCAL_ROWS: ${localRowsToClear.size}")
+                googleSheetsClient.batchClearValues(spreadsheetId, localRowsToClear)
+            }
+
             writtenKeys
+        }
+    }
+
+    override suspend fun clearLocalOnlyRows(spreadsheetId: String): Result<Int> = withContext(ioDispatcher) {
+        safeCall {
+            ensureConfigTabInitialized(spreadsheetId)
+            val rangeResult = googleSheetsClient.getRangeValuesRaw(
+                spreadsheetId,
+                "'${ConfigConstants.CONFIG_TAB_NAME}'!A1:B${ConfigConstants.MAX_CONFIG_ROWS}"
+            )
+            if (rangeResult is Result.Error) throw rangeResult.exception
+            val existingCells = (rangeResult as Result.Success).data
+            val rowsToClear = mutableListOf<String>()
+            for (i in existingCells.indices) {
+                if (i < 2) continue // skip header and meta row
+                val row = existingCells[i]
+                val type = row.getOrNull(0)?.toString()?.trim().orEmpty()
+                val key = row.getOrNull(1)?.toString()?.trim().orEmpty()
+                if (type.equals(ConfigConstants.TYPE_PREF, ignoreCase = true) || type.equals("preference", ignoreCase = true)) {
+                    if (ConfigConstants.isLocalOnlyPref(key)) {
+                        val rowIndex = i + 1
+                        rowsToClear.add("'${ConfigConstants.CONFIG_TAB_NAME}'!A$rowIndex:I$rowIndex")
+                    }
+                }
+            }
+            if (rowsToClear.isNotEmpty()) {
+                Diagnostics.record("ConfigRepositoryImpl", "CONFIG_CLEARED_LOCAL_ROWS: ${rowsToClear.size}")
+                val clearRes = googleSheetsClient.batchClearValues(spreadsheetId, rowsToClear)
+                if (clearRes is Result.Error) throw clearRes.exception
+            }
+            rowsToClear.size
         }
     }
 

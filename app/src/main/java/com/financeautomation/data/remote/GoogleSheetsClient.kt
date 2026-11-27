@@ -1179,15 +1179,17 @@ open class GoogleSheetsClient(
 
             for (range in ranges) {
                 val clean = range.trim()
+                val isConfigTab = clean.startsWith("'Config'!") || clean.startsWith("Config!")
+                val minRow = if (isConfigTab) 3 else 4
                 val cellPart = clean.substringAfter("!")
                 val tokens = cellPart.split(":")
                 for (token in tokens) {
                     val digits = token.filter { it.isDigit() }
                     if (digits.isNotEmpty()) {
                         val rowNum = digits.toIntOrNull()
-                        if (rowNum != null && rowNum < 4) {
+                        if (rowNum != null && rowNum < minRow) {
                             return@withContext Result.Error(
-                                IllegalArgumentException("batchClearValues rejected unsafe range: attempts to clear header row < 4: $range")
+                                IllegalArgumentException("batchClearValues rejected unsafe range: attempts to clear header row < $minRow: $range")
                             )
                         }
                     }

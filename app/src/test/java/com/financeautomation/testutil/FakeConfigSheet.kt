@@ -60,6 +60,7 @@ class FakeConfigSheet(initialRows: List<List<String>> = defaultRows()) {
             request.method == "GET" -> tabsGet()
             request.method == "PUT" && url.contains("/values/") -> valuesPut(url, readBody(request))
             request.method == "POST" && url.contains("values:batchUpdate") -> valuesBatchUpdate(readBody(request))
+            request.method == "POST" && url.contains("values:batchClear") -> valuesBatchClear(readBody(request))
             else -> "{}"
         }
         return Response.Builder()
@@ -69,6 +70,23 @@ class FakeConfigSheet(initialRows: List<List<String>> = defaultRows()) {
             .message("OK")
             .body(body.toResponseBody("application/json".toMediaType()))
             .build()
+    }
+
+    private fun valuesBatchClear(body: String): String {
+        val obj: JsonObject = json.parseToJsonElement(body).jsonObject
+        obj["ranges"]?.jsonArray?.forEach { rangeElement ->
+            val range = rangeElement.jsonPrimitive.content
+            val r = parseRange(range)
+            val lastRow = minOf(r.endRow ?: cells.size, cells.size)
+            for (rowNumber in r.startRow..lastRow) {
+                val row = cells.getOrNull(rowNumber - 1) ?: continue
+                val endCol = r.endCol ?: (row.size - 1)
+                for (colIdx in r.startCol..minOf(endCol, row.size - 1)) {
+                    row[colIdx] = ""
+                }
+            }
+        }
+        return "{}"
     }
 
     private fun readBody(request: okhttp3.Request): String {

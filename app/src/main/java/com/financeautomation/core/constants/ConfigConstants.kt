@@ -75,7 +75,7 @@ object ConfigConstants {
     )
 
     /** Device state kept under one key per workbook, year or entry: what this device has seen or already done. */
-    private val LOCAL_ONLY_PREF_PREFIXES: List<String> = listOf(
+    val LOCAL_ONLY_PREF_PREFIXES: List<String> = listOf(
         "key_spreadsheet_id",
         "spreadsheet_id",
         "pref_spreadsheet_id",

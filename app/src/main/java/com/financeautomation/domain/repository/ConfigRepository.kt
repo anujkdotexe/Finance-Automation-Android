@@ -25,5 +25,11 @@ interface ConfigRepository {
      * Writes a tombstone row marking [type] and [key] as deleted.
      */
     suspend fun tombstone(spreadsheetId: String, type: String, key: String, deviceId: String): Result<Unit>
+
+    /**
+     * Clears only old rows whose key is in the app's local-only key list or prefixes.
+     * Leaves unknown/unrecognized rows untouched.
+     */
+    suspend fun clearLocalOnlyRows(spreadsheetId: String): Result<Int> = Result.Success(0)
 }
 
