@@ -576,7 +576,12 @@ class ReviewInboxViewModel(
         Diagnostics.record("ReviewInboxViewModel", "void_failed: ${SyncErrorKind.safeCode("review void", result.throwable)} ${PrivacyScrubber.scrub(result.message.orEmpty())}")
         val blocked = result.throwable as? com.financeautomation.domain.model.VoidBlockedException
         val message = if (blocked != null) {
-            UiText.res(com.financeautomation.presentation.components.VoidDialogUtils.blockMessageResId(blocked.reason))
+            val src = blocked.sourceMonth
+            if (src != null && blocked.reason == com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY) {
+                UiText.res(R.string.void_blocked_carried_copy, src)
+            } else {
+                UiText.res(com.financeautomation.presentation.components.VoidDialogUtils.blockMessageResId(blocked.reason))
+            }
         } else {
             UiText.dynamic(SyncErrorKind.formatUserMessage("review void", result.throwable))
         }

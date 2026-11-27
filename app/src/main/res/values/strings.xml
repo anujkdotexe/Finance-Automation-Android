@@ -1133,6 +1133,8 @@
     <string name="edit_blocked_debt_carried">Edit not saved. This debt was carried forward, so its amount, split, date and description cannot be changed here.</string>
     <string name="edit_blocked_sheet_changed">Edit not saved. This entry changed in the sheet. The values in the sheet are kept; check them and edit again if needed.</string>
     <string name="void_blocked_sheet_error">Cannot void this expense because the sheet could not be verified. Please retry.</string>
+    <string name="void_blocked_carried_copy">This is a carried copy of a debt from %1$s. Void the original entry in %1$s instead.</string>
+    <string name="void_blocked_carried_copy_plain">This is a carried copy of a debt from an earlier month. Void the original entry there instead.</string>
     <string name="confirm_sign_out_title">Sign out?</string>
     <string name="confirm_sign_out_message">Are you sure you want to sign out? You will need to link your Google account again to sync.</string>
     <string name="confirm_archive_account_title">Archive %1$s?</string>

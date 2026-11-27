@@ -483,6 +483,23 @@ class TransactionRepositoryImpl(
         txn: Transaction,
         req: com.financeautomation.domain.model.VoidExpenseRequest
     ): VoidDelivery {
+        if (com.financeautomation.domain.usecase.CarriedCopies.isCopy(txn) &&
+            (txn.owedToMe > 0.0 || (txn.companions.isNotBlank() && !txn.companions.equals("Personal", ignoreCase = true)))
+        ) {
+            val sourceMonth = com.financeautomation.domain.usecase.CarriedCopies.sourceTabName(txn.merchant)
+            val reason = com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY
+            lastVoidBlockReasonHolder = reason
+            lastVoidBlockedSourceMonthHolder = sourceMonth
+            val msg = if (sourceMonth != null) {
+                "This is a carried copy of a debt from $sourceMonth. Void the original entry in $sourceMonth instead."
+            } else {
+                "This is a carried copy of a debt from an earlier month. Void the original entry there instead."
+            }
+            return VoidDelivery.Failed(
+                com.financeautomation.domain.model.VoidBlockedException(reason, sourceMonth, msg)
+            )
+        }
+
         // 1. Where the expense row is now
         var voidSpreadsheetId = spreadsheetId
         var voidTab = tabName
@@ -1032,6 +1049,7 @@ class TransactionRepositoryImpl(
 
     private var lastVoidNoticeHolder: String? = null
     private var lastVoidBlockReasonHolder: com.financeautomation.domain.model.VoidDecision.BlockReason? = null
+    private var lastVoidBlockedSourceMonthHolder: String? = null
 
     override fun consumeLastVoidNotice(): String? {
         val n = lastVoidNoticeHolder
@@ -1043,6 +1061,12 @@ class TransactionRepositoryImpl(
         val r = lastVoidBlockReasonHolder
         lastVoidBlockReasonHolder = null
         return r
+    }
+
+    override fun consumeLastVoidBlockedSourceMonth(): String? {
+        val m = lastVoidBlockedSourceMonthHolder
+        lastVoidBlockedSourceMonthHolder = null
+        return m
     }
 
     /**
@@ -1630,6 +1654,22 @@ class TransactionRepositoryImpl(
                 return Result.Error(IllegalArgumentException("Transaction not found: $id"))
             }
 
+            val domainTxn = existing.toDomain()
+            if (com.financeautomation.domain.usecase.CarriedCopies.isCopy(domainTxn) &&
+                (existing.owedToMe > 0.0 || (existing.companions.isNotBlank() && !existing.companions.equals("Personal", ignoreCase = true)))
+            ) {
+                val sourceMonth = com.financeautomation.domain.usecase.CarriedCopies.sourceTabName(existing.merchant)
+                val reason = com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY
+                lastVoidBlockReasonHolder = reason
+                lastVoidBlockedSourceMonthHolder = sourceMonth
+                val msg = if (sourceMonth != null) {
+                    "This is a carried copy of a debt from $sourceMonth. Void the original entry in $sourceMonth instead."
+                } else {
+                    "This is a carried copy of a debt from an earlier month. Void the original entry there instead."
+                }
+                return Result.Error(com.financeautomation.domain.model.VoidBlockedException(reason, sourceMonth, msg))
+            }
+
             val voidTitle = if (existing.merchant.startsWith("[Void] ")) {
                 existing.merchant
             } else {
@@ -2027,6 +2067,22 @@ class TransactionRepositoryImpl(
                     return@withContext Result.Success(Unit)
                 }
                 return@withContext Result.Error(IllegalArgumentException("Transaction not found: $id"))
+            }
+
+            val domainTxn = existing.toDomain()
+            if (voidIt && com.financeautomation.domain.usecase.CarriedCopies.isCopy(domainTxn) &&
+                (existing.owedToMe > 0.0 || (existing.companions.isNotBlank() && !existing.companions.equals("Personal", ignoreCase = true)))
+            ) {
+                val sourceMonth = com.financeautomation.domain.usecase.CarriedCopies.sourceTabName(existing.merchant)
+                val reason = com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY
+                lastVoidBlockReasonHolder = reason
+                lastVoidBlockedSourceMonthHolder = sourceMonth
+                val msg = if (sourceMonth != null) {
+                    "This is a carried copy of a debt from $sourceMonth. Void the original entry in $sourceMonth instead."
+                } else {
+                    "This is a carried copy of a debt from an earlier month. Void the original entry there instead."
+                }
+                return@withContext Result.Error(com.financeautomation.domain.model.VoidBlockedException(reason, sourceMonth, msg))
             }
             val updated = if (voidIt) {
                 val voidTitle = if (existing.merchant.startsWith("[Void] ")) {
