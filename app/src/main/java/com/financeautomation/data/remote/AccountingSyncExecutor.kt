@@ -38,6 +38,7 @@ import java.util.Locale
 import java.util.UUID
 
 private val MONTH_TAB_REGEX = Regex("""^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(\d{2})$""", RegexOption.IGNORE_CASE)
+private val ROW_REF_REGEX = Regex("""^(?:'([^']+)'|([^'!]+))!(?:Row)?(\d+)(?:\s*[\[\(]([^\]\)]+)[\]\)])?$""", RegexOption.IGNORE_CASE)
 
 data class PayableOutcome(
     val netAmount: Double,
@@ -153,7 +154,7 @@ open class AccountingSyncExecutor(
 
         var nextSnapshot: LedgerWorkbookSnapshot? = null
         var movedOriginals = emptyList<ChainRow>()
-        val next = creditInNextWorkbook(req, dateSerial, timeSerial, allDebits, snapshot.monthTabs)
+        val next = creditInNextWorkbook(req, dateSerial, timeSerial, allDebits, snapshot.monthTabs, tabName)
         if (next is Result.Error) return Result.Error(next.exception)
         val nextResult = (next as Result.Success).data
 
@@ -170,7 +171,7 @@ open class AccountingSyncExecutor(
         val planJson = AccountingPlanJsonAdapter.toJson(plan)
         resolveSyncQueueDao().updatePlanJson(item.id, planJson)
 
-        val applied = applyAccountingPlan(plan.workbookId ?: spreadsheetId, plan)
+        val applied = applyAccountingPlan(spreadsheetId, plan, nextSpreadsheetId = plan.workbookId)
         if (applied is Result.Success && nextSnapshot != null) {
             alignLocalAfterReplay(
                 snapshot.copy(monthTabs = snapshot.monthTabs + nextSnapshot.monthTabs),
@@ -207,6 +208,33 @@ open class AccountingSyncExecutor(
         ).let { StoredPlanReplay.withExpectedValues(it, debits, emptyList()) }
     }
 
+    private fun matchesExplicitRef(explicitRefs: List<String>, debit: LedgerDebit): Boolean {
+        if (explicitRefs.isEmpty()) return false
+        val debitUuid = debit.uuid?.trim().orEmpty()
+        val tabRowRef = "${debit.tab}!Row${debit.row}".lowercase()
+        val quotedTabRowRef = "'${debit.tab}'!Row${debit.row}".lowercase()
+        for (ref in explicitRefs) {
+            val trimmed = ref.trim()
+            if (trimmed.isEmpty()) continue
+            if (debitUuid.isNotEmpty() && trimmed.equals(debitUuid, ignoreCase = true)) return true
+            val lower = trimmed.lowercase()
+            if (lower == tabRowRef || lower == quotedTabRowRef) return true
+            val match = ROW_REF_REGEX.matchEntire(trimmed)
+            if (match != null) {
+                val embeddedUuid = match.groupValues.getOrNull(4)?.trim().orEmpty()
+                if (embeddedUuid.isNotEmpty() && debitUuid.isNotEmpty() && embeddedUuid.equals(debitUuid, ignoreCase = true)) {
+                    return true
+                }
+                val tabName = (match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match.groupValues.getOrNull(2) ?: "").trim()
+                val rowNum = match.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
+                if (debit.tab.equals(tabName, ignoreCase = true) && debit.row == rowNum) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     /**
      * A settlement from a friend dated last year can arrive after the year carry moved their debt to the next workbook.
      * Both workbooks are searched before planning. Only debts carried over from before the payment count there:
@@ -218,9 +246,20 @@ open class AccountingSyncExecutor(
         paidSerial: Int,
         timeSerial: Double,
         currentDebits: List<LedgerDebit>,
-        currentTabs: List<MonthTabSnapshot>
+        currentTabs: List<MonthTabSnapshot>,
+        currentTabName: String
     ): Result<Triple<AccountingPlan, LedgerWorkbookSnapshot, List<ChainRow>>?> {
+        val hasCarriedDebt = currentDebits.any { d ->
+            d.status.equals("Carried Fwd", ignoreCase = true) &&
+                (matchesExplicitRef(req.explicitRefs, d) ||
+                    (req.settler.isNotBlank() && AccountingUtils.tokens(d.companions).any { AccountingUtils.eq(it, req.settler) }))
+        }
         val nextYear = DateSerialUtils.fromDateSerial(paidSerial).year + 1
+        val nextYearStarted = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.of("Asia/Kolkata")).year >= nextYear
+        if (!hasCarriedDebt && !nextYearStarted) {
+            return Result.Success(null)
+        }
+
         val provider = nextWorkbookIdProvider ?: return Result.Success(null)
 
         val workbookId = try {
@@ -249,7 +288,7 @@ open class AccountingSyncExecutor(
         // Debits carried forward in the current workbook that match the settler or explicit refs
         val candidateOriginals = currentDebits.filter { d ->
             d.status.equals("Carried Fwd", ignoreCase = true) &&
-                (req.explicitRefs.any { it.contains(d.uuid.orEmpty()) || it.contains("${d.tab}!Row${d.row}") } ||
+                (matchesExplicitRef(req.explicitRefs, d) ||
                     (req.settler.isNotBlank() && AccountingUtils.tokens(d.companions).any { AccountingUtils.eq(it, req.settler) }))
         }
 
@@ -269,14 +308,20 @@ open class AccountingSyncExecutor(
 
         if (provenCopies.isEmpty()) return Result.Success(null)
 
-        val tab = provenCopies
-            .filter { (it.status == "Pending" || it.status == "Partial") && AccountingUtils.tokens(it.companions).any { c -> AccountingUtils.eq(c, req.settler) } }
-            .maxByOrNull { parseMonthKey(it.tab) ?: 0 }?.tab
-            ?: provenCopies.maxByOrNull { parseMonthKey(it.tab) ?: 0 }?.tab
-            ?: return Result.Success(null)
+        // Find open old year debts (not carried) matching settler or explicit refs
+        val openOldDebits = currentDebits.filter { d ->
+            (d.status.equals("Pending", ignoreCase = true) || d.status.equals("Partial", ignoreCase = true)) &&
+                d.owed > 0.0 &&
+                (matchesExplicitRef(req.explicitRefs, d) ||
+                    (req.settler.isNotBlank() && AccountingUtils.tokens(d.companions).any { AccountingUtils.eq(it, req.settler) }))
+        }
+
+        // Plan ONCE over open old year debts plus proven carried copies, oldest first (RepaymentOrder)
+        val allCandidateDebits = (openOldDebits + provenCopies).distinctBy { "${it.tab}!Row${it.row}" }
+            .sortedWith(com.financeautomation.domain.usecase.RepaymentOrder.debits)
 
         val mappedRefs = req.explicitRefs.map { ref ->
-            val orig = candidateOriginals.firstOrNull { ref.contains(it.uuid.orEmpty()) || ref.contains("${it.tab}!Row${it.row}") }
+            val orig = candidateOriginals.firstOrNull { matchesExplicitRef(listOf(ref), it) }
             if (orig != null) {
                 val res = CarriedDebtChain.resolve(orig.toChainRow(orig.tab), allChainRows, orig.owed)
                 if (res is CarriedResolution.Untouched) {
@@ -286,10 +331,11 @@ open class AccountingSyncExecutor(
             } else ref
         }
 
+        // The income row stays in the workbook and month tab of its own date (currentTabName)
         val plan = planCredit(
             req = req.copy(explicitRefs = mappedRefs),
-            tabName = tab,
-            debits = provenCopies,
+            tabName = currentTabName,
+            debits = allCandidateDebits,
             dateSerial = paidSerial,
             timeSerial = timeSerial
         )
@@ -528,7 +574,7 @@ open class AccountingSyncExecutor(
                 val (nextPlan, nextSnap) = found
                 nextSnapshot = nextSnap
                 val combinedEdits = plan.edits + nextPlan.edits
-                val combinedAppends = nextPlan.appends
+                val combinedAppends = plan.appends + nextPlan.appends
                 plan = plan.copy(
                     edits = combinedEdits,
                     appends = combinedAppends,
@@ -540,7 +586,7 @@ open class AccountingSyncExecutor(
         }
         resolveSyncQueueDao().updatePlanJson(item.id, AccountingPlanJsonAdapter.toJson(plan))
 
-        val applied = applyAccountingPlan(plan.workbookId ?: spreadsheetId, plan, sourceSpreadsheetId = sourceSpreadsheetId)
+        val applied = applyAccountingPlan(spreadsheetId, plan, nextSpreadsheetId = plan.workbookId)
         if (applied is Result.Success && nextSnapshot != null) {
             // The local debts of both workbooks follow: the old rows are carried and the copies now hold the debt
             alignLocalAfterReplay(
@@ -1124,21 +1170,37 @@ open class AccountingSyncExecutor(
     private suspend fun applyAccountingPlan(
         spreadsheetId: String,
         plan: AccountingPlan,
-        sourceSpreadsheetId: String? = null
+        sourceSpreadsheetId: String? = null,
+        nextSpreadsheetId: String? = null
     ): Result<Unit> {
+        val otherSpreadsheetId = nextSpreadsheetId ?: sourceSpreadsheetId ?: plan.workbookId
+        val primaryYear = plan.appends.firstOrNull()?.let { parseMonthKey(it.tab)?.let { k -> k / 12 } }
+            ?: plan.edits.firstOrNull()?.let { parseMonthKey(it.tab)?.let { k -> k / 12 } }
+
+        fun targetForTab(tab: String): String {
+            if (otherSpreadsheetId == null || otherSpreadsheetId == spreadsheetId) return spreadsheetId
+            val tabYear = parseMonthKey(tab)?.let { it / 12 }
+            return if (tabYear != null && primaryYear != null && tabYear != primaryYear) {
+                otherSpreadsheetId
+            } else {
+                spreadsheetId
+            }
+        }
+
         // Appends first
         for (append in plan.appends) {
+            val targetSpreadsheet = targetForTab(append.tab)
             val (colUuid, colUuidV1) = when (append.table) {
                 TableType.DEBIT -> SheetSchemaConstants.COL_LETTER_DEBIT_UUID to SheetSchemaConstants.COL_LETTER_DEBIT_UUID_V1
                 TableType.INFLOW -> SheetSchemaConstants.COL_LETTER_INFLOW_UUID to SheetSchemaConstants.COL_LETTER_INFLOW_UUID_V1
                 TableType.PAYABLE -> SheetSchemaConstants.COL_LETTER_PAYABLE_UUID to SheetSchemaConstants.COL_LETTER_PAYABLE_UUID_V1
             }
-            var existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuid, append.uuid)
+            var existingCheck = googleSheetsClient.findRowByUuid(targetSpreadsheet, append.tab, colUuid, append.uuid)
             // A tab of the older layout can end before the newer id column
             val columnIsBeyondTheTab = existingCheck is Result.Error &&
                 existingCheck.exception.message?.contains("exceeds grid limits", ignoreCase = true) == true
             if (columnIsBeyondTheTab || (existingCheck is Result.Success && existingCheck.data == null)) {
-                existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuidV1, append.uuid)
+                existingCheck = googleSheetsClient.findRowByUuid(targetSpreadsheet, append.tab, colUuidV1, append.uuid)
             }
             if (existingCheck is Result.Error) {
                 val error = existingCheck.exception
@@ -1152,9 +1214,9 @@ open class AccountingSyncExecutor(
             }
 
             val appendRes = when (append.table) {
-                TableType.DEBIT -> googleSheetsClient.appendDebit(spreadsheetId, append.tab, append.cells, uuid = append.uuid)
-                TableType.INFLOW -> googleSheetsClient.appendInflow(spreadsheetId, append.tab, append.cells, uuid = append.uuid)
-                TableType.PAYABLE -> googleSheetsClient.appendPayable(spreadsheetId, append.tab, append.cells, uuid = append.uuid)
+                TableType.DEBIT -> googleSheetsClient.appendDebit(targetSpreadsheet, append.tab, append.cells, uuid = append.uuid)
+                TableType.INFLOW -> googleSheetsClient.appendInflow(targetSpreadsheet, append.tab, append.cells, uuid = append.uuid)
+                TableType.PAYABLE -> googleSheetsClient.appendPayable(targetSpreadsheet, append.tab, append.cells, uuid = append.uuid)
             }
 
             if (appendRes is Result.Error) {
@@ -1164,20 +1226,7 @@ open class AccountingSyncExecutor(
 
         // Edits second (partitioned by spreadsheet if cross-workbook rollover)
         if (plan.edits.isNotEmpty()) {
-            val targetYear = plan.appends.firstOrNull()?.let { parseMonthKey(it.tab)?.let { k -> k / 12 } }
-                ?: plan.edits.mapNotNull { parseMonthKey(it.tab)?.let { k -> k / 12 } }.maxOrNull()
-            val editsByTarget = plan.edits.groupBy { edit ->
-                if (sourceSpreadsheetId != null && sourceSpreadsheetId != spreadsheetId) {
-                    val editYear = parseMonthKey(edit.tab)?.let { it / 12 }
-                    if (editYear != null && targetYear != null && editYear < targetYear) {
-                        sourceSpreadsheetId
-                    } else {
-                        spreadsheetId
-                    }
-                } else {
-                    spreadsheetId
-                }
-            }
+            val editsByTarget = plan.edits.groupBy { edit -> targetForTab(edit.tab) }
 
             // Every edit is applied to the row that currently holds its entry id, never to a remembered row number.
             // Each id column is read once per tab for the whole apply.
