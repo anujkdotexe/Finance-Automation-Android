@@ -2304,5 +2304,86 @@ class TransactionRepositorySyncTest {
         assertTrue(updateBody!!.contains("Legacy Note Updated"))
     }
 
+    @Test
+    fun testMovedRowSearchAfterReplayReadErrorPropagatesAndItemRetries() = runBlocking {
+        val tDao = FakeTransactionDao()
+        val qDao = FakeSyncQueueDao()
+        val prefs = FakePreferencesRepository("sheet_1")
+        val mock = CountingSheetsMock()
+
+        val txnId = "txn_retry_error_123"
+        val timestamp = 1794387699000L
+
+        val txn = Transaction(
+            id = txnId,
+            timestamp = timestamp,
+            dateSerial = 46338,
+            timeSerial = 0.598,
+            account = "SBI",
+            merchant = "Coffee",
+            note = "",
+            tripTag = "",
+            category = "Other",
+            totalAmount = 100.0,
+            companions = "Personal",
+            myShare = 100.0,
+            owedToMe = 0.0,
+            status = TransactionStatus.PERSONAL,
+            sourcePackage = "manual",
+            reviewState = ReviewState.CONFIRMED,
+            syncState = SyncState.PENDING,
+            sheetRowIndex = null,
+            isPossibleDuplicate = false
+        )
+        tDao.insert(TransactionEntity.fromDomain(txn))
+
+        // Saved plan already present on queue item (edits and appends are empty so replay succeeds with already written)
+        val queueItem = SyncQueueEntity(
+            id = 999L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_INSERT,
+            payloadJson = txnId,
+            planJson = """{"edits":[],"appends":[],"settled":[],"workbookId":null}"""
+        )
+        qDao.insert(queueItem)
+
+        // Make findDebitRow throw an IOException when reading UUID column
+        mock.customGetHandler = { url ->
+            if (url.contains("/values/") && (url.contains("AD") || url.contains("AC"))) {
+                throw java.io.IOException("Simulated network failure reading UUID column")
+            }
+            null
+        }
+
+        val sheets = mock.createClient()
+        val repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            accountingSyncExecutor = com.financeautomation.testutil.createTestAccountingSyncExecutor(
+                sheetsClient = sheets,
+                syncQueueDao = qDao,
+                transactionDao = tDao
+            ),
+            clock = { timestamp },
+            ioDispatcher = Dispatchers.IO
+        )
+
+        val syncRes = repo.syncPendingTransactions()
+
+        // Sync must NOT have delivered the item
+        val syncedCount = (syncRes as? Result.Success)?.data ?: 0
+        assertEquals("No items should be marked delivered when read errors", 0, syncedCount)
+
+        // Queue item must STAY in syncQueueDao for retry!
+        val itemStillInQueue = qDao.getById(999L)
+        assertNotNull("Queue item must remain in syncQueueDao for retry", itemStillInQueue)
+
+        // Transaction syncState must NOT be SYNCED
+        val txnInDb = tDao.getById(txnId)
+        assertEquals("Transaction must remain PENDING", SyncState.PENDING.name, txnInDb?.syncState)
+    }
+
     // The old "realign local id by row number" behaviour was removed (audit S-5); see ReconcileSafetyTest.
 }

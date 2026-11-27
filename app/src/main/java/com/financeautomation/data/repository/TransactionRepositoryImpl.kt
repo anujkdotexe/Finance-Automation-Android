@@ -2627,21 +2627,36 @@ class TransactionRepositoryImpl(
                             when (val replayed = accountingSyncExecutor.replayStoredPlan(item.id, spreadsheetId, plan)) {
                                 is Result.Success -> {
                                     val row = findDebitRow(spreadsheetId, tabName, txn.id)
-                                    if (row is Result.Success && row.data != null) row
-                                    else {
+                                    if (row is Result.Error) {
+                                        Result.Error(row.exception)
+                                    } else if (row is Result.Success && row.data != null) {
+                                        row
+                                    } else {
                                         // Row may have been moved to another month tab
                                         val tabs = googleSheetsClient.getSheetTabsWithIds(spreadsheetId)
-                                        var movedRow: Int? = null
-                                        if (tabs is Result.Success) {
-                                            for (other in tabs.data.keys.filter { it != tabName && MONTH_TAB_PATTERN.matches(it) }) {
-                                                val found = findDebitRow(spreadsheetId, other, txn.id)
-                                                if (found is Result.Success && found.data != null) {
-                                                    movedRow = found.data
-                                                    break
+                                        if (tabs is Result.Error) {
+                                            Result.Error(tabs.exception)
+                                        } else {
+                                            var movedRow: Int? = null
+                                            var readError: Throwable? = null
+                                            if (tabs is Result.Success) {
+                                                for (other in tabs.data.keys.filter { it != tabName && MONTH_TAB_PATTERN.matches(it) }) {
+                                                    val found = findDebitRow(spreadsheetId, other, txn.id)
+                                                    if (found is Result.Error) {
+                                                        readError = found.exception
+                                                        break
+                                                    } else if (found is Result.Success && found.data != null) {
+                                                        movedRow = found.data
+                                                        break
+                                                    }
                                                 }
                                             }
+                                            if (readError != null) {
+                                                Result.Error(Exception(readError))
+                                            } else {
+                                                Result.Success(movedRow)
+                                            }
                                         }
-                                        Result.Success(movedRow)
                                     }
                                 }
                                 is Result.Error -> Result.Error(replayed.exception)
