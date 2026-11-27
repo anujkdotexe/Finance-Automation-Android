@@ -1109,4 +1109,130 @@ class CrossYearCreditSettlementTest {
         org.junit.Assert.assertFalse("Row 29 must NEVER match 'Dec26'!Row2", executor.matchesExplicitRef(listOf("'Dec26'!Row2"), row29Debit))
         org.junit.Assert.assertFalse("Row 29 must NEVER match Dec26!Row2", executor.matchesExplicitRef(listOf("Dec26!Row2"), row29Debit))
     }
+
+    @Test
+    fun midYearCreditWithoutCarriedDebtMakesNoNextYearLookup() = runBlocking {
+        var nextWorkbookLookupCount = 0
+        var nextSnapshotReadCount = 0
+
+        val junTimestamp = java.time.Instant.parse("2026-06-15T12:00:00Z").toEpochMilli()
+        val junSerial = 46188 // June 15 2026
+
+        val junDebitPending = rowToDebitRow("Jun26", 4, "txn_jun_1", "Lunch", "Riya", 500.0, 500.0, "Pending", dateSerial = junSerial)
+        val snapshot2026 = LedgerWorkbookSnapshot(
+            spreadsheetId = "sheet_2026",
+            monthTabs = listOf(
+                MonthTabSnapshot("Jun26", 1, listOf(junDebitPending), emptyList(), emptyList())
+            ),
+            isComplete = true
+        )
+
+        val recorder = SheetRecorder()
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = URLDecoder.decode(req.url.toString(), "UTF-8")
+            recorder.requests.add("${req.method} $url")
+            val body = when {
+                req.method == "POST" && url.contains("values:batchUpdate") -> {
+                    val buffer = okio.Buffer()
+                    req.body?.writeTo(buffer)
+                    recorder.writes.add(buffer.readUtf8())
+                    "{}"
+                }
+                (req.method == "POST" || req.method == "PUT") && (url.contains(":append") || url.contains("/values/")) -> {
+                    val buffer = okio.Buffer()
+                    req.body?.writeTo(buffer)
+                    recorder.appends.add(buffer.readUtf8())
+                    "{}"
+                }
+                url.contains("!${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}4:${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}") -> {
+                    """{"values":[]}"""
+                }
+                url.contains("!${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}4:${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}") -> {
+                    """{"values":[["txn_jun_1"]]}"""
+                }
+                else -> "{}"
+            }
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody(jsonMedia))
+                .build()
+        }
+
+        val client = object : GoogleSheetsClient(OkHttpClient.Builder().addInterceptor(interceptor).build()) {
+            override suspend fun readLedgerSnapshot(
+                spreadsheetId: String,
+                tabFilter: ((String) -> Boolean)?
+            ): Result<LedgerWorkbookSnapshot> {
+                if (spreadsheetId == "sheet_2027") {
+                    nextSnapshotReadCount++
+                    throw IllegalStateException("Next year sheet should not be read for mid-year credit")
+                }
+                return Result.Success(snapshot2026)
+            }
+
+            override suspend fun getSheetTabsWithIds(spreadsheetId: String): Result<Map<String, Int>> {
+                return Result.Success(mapOf("Jun26" to 1))
+            }
+
+            override suspend fun ensureMonthTabReady(spreadsheetId: String, tabName: String): Result<Unit> {
+                return Result.Success(Unit)
+            }
+        }
+
+        val qDao = InMemoryQueueDao()
+        val tDao = InMemoryTransactionDao()
+        tDao.insert(
+            TransactionEntity(
+                id = "txn_jun_1", timestamp = junTimestamp, dateSerial = junSerial, timeSerial = 0.5,
+                totalAmount = 500.0, myShare = 0.0, owedToMe = 500.0, status = "Pending",
+                merchant = "Lunch", category = "Other", account = "Cash", companions = "Riya"
+            )
+        )
+
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), object : TokenProvider {
+                override fun getAccessToken() = "t"
+                override fun refreshAccessToken() = "t"
+            }),
+            syncQueueDao = qDao,
+            lineageDao = InMemoryLineageDao(),
+            transactionDao = tDao,
+            inflowDao = InMemoryInflowDao(),
+            payableDao = InMemoryPayableDao(),
+            nextWorkbookIdProvider = { year ->
+                nextWorkbookLookupCount++
+                if (year == 2027) "sheet_2027" else null
+            },
+            clock = { junTimestamp } // 2026-06-15
+        )
+
+        val creditReq = LogCreditRequest(
+            requestId = "credit_jun_1",
+            settler = "Riya",
+            amount = 500.0,
+            account = "Cash",
+            inflowType = "Settlement",
+            reason = "Lunch payback",
+            timestamp = junTimestamp,
+            explicitRefs = emptyList()
+        )
+        val queueItem = SyncQueueEntity(
+            id = 801L,
+            transactionId = "credit_jun_1",
+            operationType = "LOG_CREDIT",
+            payloadJson = AccountingRequestJsonAdapter.creditRequestToJson(creditReq)
+        )
+        qDao.insert(queueItem)
+
+        val result = executor.executeLogCredit(queueItem, "sheet_2026", "Jun26")
+        assertTrue("executeLogCredit must succeed: $result", result is Result.Success)
+
+        assertEquals("Next year workbook provider must NOT be called for mid-year credit without carried debt", 0, nextWorkbookLookupCount)
+        assertEquals("Next year sheet must NOT be read", 0, nextSnapshotReadCount)
+    }
 }
