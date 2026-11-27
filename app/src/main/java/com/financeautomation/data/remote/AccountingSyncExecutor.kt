@@ -213,7 +213,7 @@ open class AccountingSyncExecutor(
         ).let { StoredPlanReplay.withExpectedValues(it, debits, emptyList()) }
     }
 
-    private fun matchesExplicitRef(explicitRefs: List<String>, debit: LedgerDebit): Boolean {
+    internal fun matchesExplicitRef(explicitRefs: List<String>, debit: LedgerDebit): Boolean {
         if (explicitRefs.isEmpty()) return false
         val debitUuid = debit.uuid?.trim().orEmpty()
         val tabRowRef = "${debit.tab}!Row${debit.row}".lowercase()
