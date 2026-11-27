@@ -516,7 +516,7 @@ class TransactionRepositoryImpl(
             var nextId = preferencesRepository?.getSpreadsheetIdForYearSync(nextYear)
             if (nextId.isNullOrBlank()) {
                 val foundNext = workbookResolver?.findExisting(nextYear)
-                nextId = (foundNext as? Result.Success)?.data
+                nextId = foundNext?.orFail()
             }
             if (!nextId.isNullOrBlank()) {
                 val nextTabs = sheets.getSheetTabsWithIds(nextId).orFail().keys
