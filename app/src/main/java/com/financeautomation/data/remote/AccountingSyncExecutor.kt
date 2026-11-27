@@ -46,6 +46,11 @@ data class PayableOutcome(
     val dateSerial: Int?
 )
 
+private sealed interface WorkbookReplayAction {
+    data object SkipAlreadyWritten : WorkbookReplayAction
+    data class Send(val plan: AccountingPlan, val movedFrom: List<ChainRow>) : WorkbookReplayAction
+}
+
 /**
  * Handles two-phase durable execution of complex accounting operations in the sync queue:
  * Friend settlements (OP_LOG_CREDIT), payables (OP_LOG_PAYABLE), repayments (OP_LOG_REPAYMENT),
@@ -672,72 +677,111 @@ open class AccountingSyncExecutor(
     suspend fun replayStoredPlan(itemId: Long, spreadsheetId: String, plan: AccountingPlan): Result<Unit> {
         val targetId = plan.workbookId ?: spreadsheetId
         val sourceId = if (plan.workbookId != null && plan.workbookId != spreadsheetId) spreadsheetId else null
-        val snapRes = googleSheetsClient.readLedgerSnapshot(targetId)
-        if (snapRes is Result.Error) return Result.Error(snapRes.exception)
-        val snapshot = (snapRes as Result.Success).data
-        if (!snapshot.isComplete) {
-            return Result.Error(java.io.IOException("The sheet read was incomplete; the saved entry was not sent"))
+
+        // Determine target workbook for each tab
+        fun targetForTab(tab: String): String {
+            if (sourceId == null) return targetId
+            val tabYear = parseMonthKey(tab)?.let { it / 12 } ?: return sourceId
+            val allYears = (plan.edits.mapNotNull { parseMonthKey(it.tab)?.let { k -> k / 12 } } +
+                plan.appends.mapNotNull { parseMonthKey(it.tab)?.let { k -> k / 12 } }).distinct().sorted()
+            return if (allYears.size > 1) {
+                if (tabYear > allYears.first()) targetId else sourceId
+            } else {
+                targetId
+            }
         }
 
-        // A saved plan with no edits: check if its appends are already on the sheet in any month tab
-        if (plan.edits.isEmpty()) {
-            val allPresent = allAppendsOnSheet(targetId, snapshot, plan.appends)
-            if (allPresent is Result.Error) return Result.Error(allPresent.exception)
-            if ((allPresent as Result.Success).data) {
-                applyPlanToLocalDatabase(plan)
-                alignLocalAfterReplay(snapshot, plan, emptyList())
-                return Result.Success(Unit)
-            }
-            val unsent = plan.appends.filterNot { isInSnapshot(snapshot, it) }
-            val written = applyAccountingPlan(targetId, plan.copy(appends = unsent), sourceSpreadsheetId = sourceId)
-            if (written is Result.Success) {
-                applyPlanToLocalDatabase(plan)
-                alignLocalAfterReplay(snapshot, plan, emptyList())
-            }
-            return written
-        }
+        // Partition edits and appends by target workbook
+        val referencedWbs = (plan.edits.map { targetForTab(it.tab) } + plan.appends.map { targetForTab(it.tab) }).distinct()
+        val distinctWbs = if (referencedWbs.isNotEmpty()) referencedWbs else listOf(targetId)
 
-        val sourceSnapshot: LedgerWorkbookSnapshot? = if (sourceId != null) {
-            val sRes = googleSheetsClient.readLedgerSnapshot(sourceId)
+        // Read snapshots for all target workbooks
+        val snapshots = mutableMapOf<String, LedgerWorkbookSnapshot>()
+        for (wb in distinctWbs) {
+            val sRes = googleSheetsClient.readLedgerSnapshot(wb)
             if (sRes is Result.Error) return Result.Error(sRes.exception)
             val sData = (sRes as Result.Success).data
             if (!sData.isComplete) {
-                return Result.Error(java.io.IOException("The source sheet read was incomplete; the saved entry was not sent"))
+                return Result.Error(java.io.IOException("The sheet read for $wb was incomplete; the saved entry was not sent"))
             }
-            sData
-        } else null
+            snapshots[wb] = sData
+        }
 
-        val allMonthTabs = if (sourceSnapshot != null) sourceSnapshot.monthTabs + snapshot.monthTabs else snapshot.monthTabs
-        val debits = allMonthTabs.flatMap { month -> month.debits.map { it.toChainRow(month.tabName) } }
-        val payables = allMonthTabs.flatMap { month -> month.payables.map { it.toChainRow(month.tabName) } }
+        val actions = mutableMapOf<String, WorkbookReplayAction>()
+        var updatedPlan = plan
 
-        return when (val outcome = StoredPlanReplay.check(plan, debits, payables)) {
-            StoredPlanReplay.Outcome.Unprovable ->
-                Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
-            is StoredPlanReplay.Outcome.AlreadyWritten -> {
-                // The new rows are sent before the edits. Amounts that read as written prove nothing about them:
-                // something else may have set the same amounts before this entry's own rows were ever sent.
-                val added = allAppendsOnSheet(targetId, snapshot, plan.appends)
-                if (added is Result.Error) return Result.Error(added.exception)
-                if (!(added as Result.Success).data) {
-                    return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
-                }
-                applyPlanToLocalDatabase(outcome.local)
-                alignLocalAfterReplay(snapshot.copy(monthTabs = allMonthTabs), outcome.local, emptyList())
-                Result.Success(Unit)
+        for (wb in distinctWbs) {
+            val wbEdits = plan.edits.filter { targetForTab(it.tab) == wb }
+            val wbAppends = plan.appends.filter { targetForTab(it.tab) == wb }
+            if (wbEdits.isEmpty() && wbAppends.isEmpty()) {
+                actions[wb] = WorkbookReplayAction.SkipAlreadyWritten
+                continue
             }
-            is StoredPlanReplay.Outcome.Send -> {
-                if (outcome.movedFrom.isNotEmpty()) {
-                    // Saved before the write: if the reply is lost, the next attempt must look at the rows written now
-                    resolveSyncQueueDao().updatePlanJson(itemId, AccountingPlanJsonAdapter.toJson(outcome.plan))
+
+            val snap = snapshots[wb]!!
+
+            if (wbEdits.isEmpty()) {
+                val allPresent = allAppendsOnSheet(wb, snap, wbAppends)
+                if (allPresent is Result.Error) return Result.Error(allPresent.exception)
+                if ((allPresent as Result.Success).data) {
+                    actions[wb] = WorkbookReplayAction.SkipAlreadyWritten
+                } else {
+                    val unsent = wbAppends.filterNot { isInSnapshot(snap, it) }
+                    actions[wb] = WorkbookReplayAction.Send(plan.copy(edits = emptyList(), appends = unsent), emptyList())
                 }
-                // A row that has since been moved to another month is not added a second time
-                val unsent = outcome.plan.appends.filterNot { isInSnapshot(snapshot, it) }
-                val written = applyAccountingPlan(targetId, outcome.plan.copy(appends = unsent), sourceSpreadsheetId = sourceId)
-                if (written is Result.Success) alignLocalAfterReplay(snapshot.copy(monthTabs = allMonthTabs), outcome.plan, outcome.movedFrom)
-                written
+            } else {
+                val debits = snap.monthTabs.flatMap { month -> month.debits.map { it.toChainRow(month.tabName) } }
+                val payables = snap.monthTabs.flatMap { month -> month.payables.map { it.toChainRow(month.tabName) } }
+                val wbPlan = plan.copy(edits = wbEdits, appends = wbAppends)
+
+                when (val outcome = StoredPlanReplay.check(wbPlan, debits, payables)) {
+                    StoredPlanReplay.Outcome.Unprovable ->
+                        return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
+                    is StoredPlanReplay.Outcome.AlreadyWritten -> {
+                        val added = allAppendsOnSheet(wb, snap, wbAppends)
+                        if (added is Result.Error) return Result.Error(added.exception)
+                        if (!(added as Result.Success).data) {
+                            return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
+                        }
+                        actions[wb] = WorkbookReplayAction.SkipAlreadyWritten
+                    }
+                    is StoredPlanReplay.Outcome.Send -> {
+                        if (outcome.movedFrom.isNotEmpty()) {
+                            val otherEdits = updatedPlan.edits.filterNot { targetForTab(it.tab) == wb }
+                            updatedPlan = updatedPlan.copy(edits = otherEdits + outcome.plan.edits)
+                            resolveSyncQueueDao().updatePlanJson(itemId, AccountingPlanJsonAdapter.toJson(updatedPlan))
+                        }
+                        val unsent = outcome.plan.appends.filterNot { isInSnapshot(snap, it) }
+                        actions[wb] = WorkbookReplayAction.Send(outcome.plan.copy(appends = unsent), outcome.movedFrom)
+                    }
+                }
             }
         }
+
+        // Apply writes to workbooks that need sending
+        val allMovedFrom = mutableListOf<ChainRow>()
+        for (wb in distinctWbs) {
+            val action = actions[wb] ?: continue
+            when (action) {
+                WorkbookReplayAction.SkipAlreadyWritten -> { /* already on sheet, skip */ }
+                is WorkbookReplayAction.Send -> {
+                    allMovedFrom.addAll(action.movedFrom)
+                    val writeRes = applyAccountingPlan(wb, action.plan)
+                    if (writeRes is Result.Error) return writeRes
+                }
+            }
+        }
+
+        // When all writes succeed (or were already written), update local DB and align
+        val combinedSnapshot = if (sourceId != null && snapshots.containsKey(sourceId) && snapshots.containsKey(targetId)) {
+            snapshots[targetId]!!.copy(monthTabs = snapshots[sourceId]!!.monthTabs + snapshots[targetId]!!.monthTabs)
+        } else {
+            snapshots[targetId] ?: snapshots.values.first()
+        }
+
+        applyPlanToLocalDatabase(updatedPlan)
+        alignLocalAfterReplay(combinedSnapshot, updatedPlan, allMovedFrom)
+        return Result.Success(Unit)
     }
 
     /** Whether the row an append adds is in any month tab that was read, wherever it has been moved or sorted to. */
