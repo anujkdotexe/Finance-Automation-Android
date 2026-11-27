@@ -28,12 +28,15 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.lang.reflect.Proxy
 import java.net.URLDecoder
+import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
 
 /**
  * Proves Task A2:
@@ -613,5 +616,178 @@ class CrossYearRepaymentAndVoidTest {
         // Transaction locally marked as Void
         val updatedTxn = tDao.getById("txn_excess_1")
         assertEquals("Void", updatedTxn?.status)
+    }
+
+    @Test
+    fun voidMissingInOldYearRetriesWhenNextYearLookupErrors() = runBlocking {
+        val recorder = SheetRecorder()
+
+        val decTimestamp = Instant.parse("2026-12-25T12:00:00Z").toEpochMilli()
+        val decSerial = DateSerialUtils.toDateSerial(decTimestamp)
+
+        // Snapshot of 2026 where txn_missing_1 does NOT exist
+        val snapshot2026 = LedgerWorkbookSnapshot(
+            spreadsheetId = "sheet_2026",
+            monthTabs = listOf(MonthTabSnapshot("Dec26", 1, emptyList(), emptyList())),
+            isComplete = true
+        )
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = URLDecoder.decode(req.url.toString(), "UTF-8")
+            recorder.requests.add("${req.method} $url")
+            val body = when {
+                (req.method == "POST" || req.method == "PUT") && url.contains("values") -> {
+                    val buffer = okio.Buffer()
+                    req.body?.writeTo(buffer)
+                    val content = buffer.readUtf8()
+                    recorder.updates.add("$url -> $content")
+                    """{"responses":[],"updatedRows":1}"""
+                }
+                url.contains("/values/'Dec26'!${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}4:${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}") -> {
+                    """{"values":[]}"""
+                }
+                url.contains("/values/'") -> """{"values":[["Note"]]}"""
+                else -> """{}"""
+            }
+            Response.Builder()
+                .request(req)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(body.toResponseBody(jsonMedia))
+                .build()
+        }
+
+        val okClient = OkHttpClient.Builder().addInterceptor(interceptor).build()
+        val sheets = object : GoogleSheetsClient(okClient) {
+            override suspend fun readLedgerSnapshot(
+                spreadsheetId: String,
+                predicate: ((String) -> Boolean)?
+            ): Result<LedgerWorkbookSnapshot> = when (spreadsheetId) {
+                "sheet_2026" -> Result.Success(snapshot2026)
+                else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+            }
+
+            override suspend fun getSheetTabsWithIds(spreadsheetId: String): Result<Map<String, Int>> = when (spreadsheetId) {
+                "sheet_2026" -> Result.Success(mapOf("Dec26" to 1))
+                else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+            }
+        }
+
+        val preferences = mutableMapOf<String, String?>(
+            "spreadsheet_id_2026" to "sheet_2026"
+            // spreadsheet_id_2027 is missing
+        )
+
+        @Suppress("UNCHECKED_CAST")
+        val prefs: PreferencesRepository = Proxy.newProxyInstance(
+            PreferencesRepository::class.java.classLoader,
+            arrayOf(PreferencesRepository::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getPreference" -> preferences[args!![0] as String]
+                "setPreference" -> { preferences[args!![0] as String] = args[1] as String?; null }
+                "getDefaultAccount" -> flowOf("Cash")
+                "getDefaultAccountSync" -> "Cash"
+                "getGoogleAccountEmailSync" -> "test@example.com"
+                "getSpreadsheetIdSync" -> "sheet_2026"
+                "getSpreadsheetIdForYearSync" -> {
+                    val year = args!![0] as Int
+                    if (year == 2026) "sheet_2026" else null
+                }
+                else -> null
+            }
+        } as PreferencesRepository
+
+        // Mock workbookResolver whose findExisting(2027) fails with IOException
+        val resolver = object : WorkbookResolver(
+            googleDriveClient = GoogleDriveClient(okClient, null),
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            ioDispatcher = Dispatchers.Unconfined,
+            clock = Clock.fixed(Instant.ofEpochMilli(decTimestamp), ZoneId.of("Asia/Kolkata"))
+        ) {
+            override suspend fun findExisting(year: Int): Result<String?> {
+                return if (year == 2027) {
+                    Result.Error(IOException("Drive API error looking up 2027 workbook"))
+                } else {
+                    Result.Success(null)
+                }
+            }
+        }
+
+        val tDao = InMemoryTransactionDao()
+        val qDao = InMemoryQueueDao()
+        val pDao = InMemoryPayableDao()
+        val lDao = InMemoryLineageDao()
+
+        val txnEntity = TransactionEntity(
+            id = "txn_missing_1",
+            timestamp = decTimestamp,
+            totalAmount = 200.0,
+            merchant = "[Carried Over] Excess repayment balance",
+            category = "Other",
+            account = "Cash",
+            companions = "Bob",
+            myShare = 0.0,
+            owedToMe = 200.0,
+            status = "Pending",
+            syncState = SyncState.SYNCED.name,
+            reviewState = ReviewState.CONFIRMED.name,
+            dateSerial = decSerial,
+            timeSerial = 0.5,
+            sheetRowIndex = 0
+        )
+        tDao.insert(txnEntity)
+
+        val queueItem = SyncQueueEntity(
+            id = 202L,
+            transactionId = "txn_missing_1",
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(
+                VoidExpenseRequest(
+                    id = "txn_missing_1",
+                    deleteSheetRow = false
+                )
+            )
+        )
+        qDao.insert(queueItem)
+
+        val repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            payableDao = pDao,
+            inflowDao = InMemoryInflowDao(),
+            lineageDao = lDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            workbookResolver = resolver,
+            accountingSyncExecutor = AccountingSyncExecutor(
+                googleSheetsClient = sheets,
+                googleDriveClient = GoogleDriveClient(okClient, null),
+                syncQueueDao = qDao,
+                lineageDao = lDao,
+                transactionDao = tDao,
+                payableDao = pDao,
+                clock = { decTimestamp }
+            ),
+            ioDispatcher = Dispatchers.Unconfined,
+            clock = { decTimestamp }
+        )
+
+        // Run syncPendingTransactions which attempts to deliver the void
+        val result = repo.syncPendingTransactions(userInitiated = true)
+
+        // Nothing written to sheets
+        assertTrue("Nothing should be written to sheet on next year lookup error", recorder.updates.isEmpty())
+
+        // Item must stay queued (not deleted, not marked delivered!)
+        val itemInQueue = qDao.getById(202L)
+        assertNotNull("Queue item must remain in syncQueueDao for retry", itemInQueue)
+
+        // Transaction must NOT be marked Void
+        val txnInDb = tDao.getById("txn_missing_1")
+        assertEquals("Transaction status must NOT be marked Void when delivery failed", "Pending", txnInDb?.status)
     }
 }
