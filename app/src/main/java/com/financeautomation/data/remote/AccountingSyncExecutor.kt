@@ -310,7 +310,7 @@ open class AccountingSyncExecutor(
 
         // Find open old year debts (not carried) matching settler or explicit refs
         val openOldDebits = currentDebits.filter { d ->
-            (d.status.equals("Pending", ignoreCase = true) || d.status.equals("Partial", ignoreCase = true)) &&
+            (d.status.equals("Pending", ignoreCase = true) || d.status.equals("Partial", ignoreCase = true) || d.status.equals("Partially Paid", ignoreCase = true)) &&
                 d.owed > 0.0 &&
                 (matchesExplicitRef(req.explicitRefs, d) ||
                     (req.settler.isNotBlank() && AccountingUtils.tokens(d.companions).any { AccountingUtils.eq(it, req.settler) }))
