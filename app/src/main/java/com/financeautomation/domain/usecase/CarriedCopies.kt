@@ -14,7 +14,8 @@ object CarriedCopies {
     /** A copy keeps the date and time of its original; two seconds absorbs the sheet's time rounding. */
     private const val SAME_MOMENT_SERIAL: Double = 2.0 / 86400.0
 
-    fun isCopy(t: Transaction): Boolean = t.merchant.trim().startsWith(PREFIX, ignoreCase = true)
+    fun isCopy(t: Transaction): Boolean =
+        t.merchant.removePrefix("[Void] ").trim().startsWith(PREFIX, ignoreCase = true)
 
     /** The text without any leading "[Carried from ...]" prefixes, however many have stacked up. */
     fun stripPrefixes(text: String): String = text.trim().replace(LEADING_PREFIXES, "").trim()
@@ -24,6 +25,12 @@ object CarriedCopies {
         val match = SOURCE_TAB.find(text.trim()) ?: return null
         val month = MONTHS.indexOf(match.groupValues[1].lowercase(java.util.Locale.US))
         return (2000 + match.groupValues[2].toInt()) * 12 + month
+    }
+
+    /** The source month tab name formatted e.g. "Nov26", or null when the text does not name a tab. */
+    fun sourceTabName(text: String): String? {
+        val match = SOURCE_TAB.find(text.removePrefix("[Void] ").trim()) ?: return null
+        return "${match.groupValues[1].lowercase(java.util.Locale.US).replaceFirstChar { it.uppercase() }}${match.groupValues[2]}"
     }
 
     /**

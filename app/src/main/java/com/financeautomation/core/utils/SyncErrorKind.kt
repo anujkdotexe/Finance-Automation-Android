@@ -31,6 +31,7 @@ enum class SyncErrorKind {
     EDIT_SHEET_CHANGED,
     NO_OPEN_DEBT,
     WAITING_ON_FAILED,
+    CARRIED_COPY,
     UNKNOWN;
 
     fun plainMessage(): String = when (this) {
@@ -48,6 +49,7 @@ enum class SyncErrorKind {
         NO_OPEN_DEBT -> "No open debt in the sheet for this repayment, so nothing was written. Check the sheet, " +
             "then retry or discard this item."
         WAITING_ON_FAILED -> "An earlier related entry failed partway through. Discard or retry that earlier entry first."
+        CARRIED_COPY -> "Cannot void a carried copy. Void the original entry in its source month instead."
         UNKNOWN -> "Something went wrong. Tap Details."
     }
 
@@ -70,6 +72,11 @@ enum class SyncErrorKind {
             if (throwable is NoOpenDebtException) return NO_OPEN_DEBT
             if (throwable is EditBlockedException) {
                 return if (throwable.reason == EditBlockReason.DEBT_CARRIED) EDIT_CARRIED else EDIT_SHEET_CHANGED
+            }
+            if (throwable is com.financeautomation.domain.model.VoidBlockedException) {
+                if (throwable.reason == com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY) {
+                    return CARRIED_COPY
+                }
             }
 
             val msg = throwable.message?.lowercase() ?: ""

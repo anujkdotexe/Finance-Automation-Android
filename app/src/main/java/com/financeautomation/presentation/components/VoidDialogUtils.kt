@@ -23,6 +23,15 @@ object VoidDialogUtils {
         VoidDecision.BlockReason.AMBIGUOUS_DEBT_MATCH -> R.string.void_blocked_ambiguous
         VoidDecision.BlockReason.DEBT_CARRIED_FORWARD -> R.string.void_blocked_debt_carried
         VoidDecision.BlockReason.SHEET_READ_FAILED -> R.string.void_blocked_sheet_error
+        VoidDecision.BlockReason.CARRIED_COPY -> R.string.void_blocked_carried_copy_plain
+    }
+
+    fun blockMessage(context: android.content.Context, reason: VoidDecision.BlockReason, sourceMonth: String? = null): String {
+        return if (reason == VoidDecision.BlockReason.CARRIED_COPY && !sourceMonth.isNullOrBlank()) {
+            context.getString(R.string.void_blocked_carried_copy, sourceMonth)
+        } else {
+            context.getString(blockMessageResId(reason))
+        }
     }
 
     @StringRes

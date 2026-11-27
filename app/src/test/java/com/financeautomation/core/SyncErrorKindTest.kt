@@ -31,6 +31,10 @@ class SyncErrorKindTest {
             "An earlier related entry failed partway through. Discard or retry that earlier entry first.",
             SyncErrorKind.WAITING_ON_FAILED.plainMessage()
         )
+        assertEquals(
+            "Cannot void a carried copy. Void the original entry in its source month instead.",
+            SyncErrorKind.CARRIED_COPY.plainMessage()
+        )
         assertEquals("Something went wrong. Tap Details.", SyncErrorKind.UNKNOWN.plainMessage())
     }
 

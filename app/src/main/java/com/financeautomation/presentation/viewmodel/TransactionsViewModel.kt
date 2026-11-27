@@ -674,6 +674,9 @@ class TransactionsViewModel(
     fun consumeLastVoidBlockReason(): com.financeautomation.domain.model.VoidDecision.BlockReason? =
         transactionRepository.consumeLastVoidBlockReason()
 
+    fun consumeLastVoidBlockedSourceMonth(): String? =
+        transactionRepository.consumeLastVoidBlockedSourceMonth()
+
     /** True once when the last void also voided a debt; restoring the expense alone is then not offered. */
     fun consumeLastVoidIncludedDebt(): Boolean = transactionRepository.consumeLastVoidIncludedDebt()
 

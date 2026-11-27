@@ -263,4 +263,110 @@ class CarriedDebtVoidTest {
 
         assertRefused(c.expenseId, VoidDecision.BlockReason.DEBT_PARTIALLY_OR_FULLY_REPAID, before)
     }
+
+    @Test
+    fun userVoidOfCarriedCopyIsRefusedBeforeModifyingRoomQueueOrSheet() = runBlocking {
+        val c = carriedSplit()
+        val copy = tDao.rows.values.first { it.merchant.startsWith("[Carried from Oct26]") }
+        val beforeSheet = snapshotOfSheet()
+        val beforeRoom = tDao.getById(copy.id)
+        val beforeQueue = qDao.getAllPending()
+
+        // 1. User calls voidTransaction on the copy
+        val result = repo.voidTransaction(copy.id, deleteSheetRow = false)
+        assertTrue("Void must be refused with Result.Error", result is Result.Error)
+        val err = (result as Result.Error).exception
+        assertTrue("Exception must be VoidBlockedException", err is VoidBlockedException)
+        val blocked = err as VoidBlockedException
+        assertEquals(VoidDecision.BlockReason.CARRIED_COPY, blocked.reason)
+        assertEquals("Oct26", blocked.sourceMonth)
+        assertTrue(blocked.message.contains("Oct26"))
+
+        // Assert: nothing changed in Room, Queue, or Sheet
+        assertEquals(beforeRoom, tDao.getById(copy.id))
+        assertEquals(beforeQueue, qDao.getAllPending())
+        assertEquals(beforeSheet, snapshotOfSheet())
+    }
+
+    @Test
+    fun everyEntryPointRefusesCarriedCopyVoid() = runBlocking {
+        val c = carriedSplit()
+        val copy = tDao.rows.values.first { it.merchant.startsWith("[Carried from Oct26]") }
+
+        // Entry point 1: voidTransaction(id)
+        val res1 = repo.voidTransaction(copy.id)
+        assertTrue(res1 is Result.Error && (res1.exception as VoidBlockedException).reason == VoidDecision.BlockReason.CARRIED_COPY)
+
+        // Entry point 2: voidTransaction(id, deleteSheetRow = true)
+        val res2 = repo.voidTransaction(copy.id, deleteSheetRow = true)
+        assertTrue(res2 is Result.Error && (res2.exception as VoidBlockedException).reason == VoidDecision.BlockReason.CARRIED_COPY)
+
+        // Entry point 3: discardLocalOnly(id, voidIt = true)
+        val res3 = repo.discardLocalOnly(copy.id, voidIt = true)
+        assertTrue(res3 is Result.Error && (res3.exception as VoidBlockedException).reason == VoidDecision.BlockReason.CARRIED_COPY)
+    }
+
+    @Test
+    fun queuedCopyVoidIsRefusedAtDeliveryAndPhoneRestored() = runBlocking {
+        val c = carriedSplit()
+        val copy = tDao.rows.values.first { it.merchant.startsWith("[Carried from Oct26]") }
+
+        // Simulate an older build that queued a void for the copy directly
+        val voidReq = com.financeautomation.domain.model.VoidExpenseRequest(
+            id = copy.id,
+            deleteSheetRow = false,
+            prior = com.financeautomation.domain.model.VoidPriorState(
+                totalAmount = copy.totalAmount,
+                myShare = copy.myShare,
+                owedToMe = copy.owedToMe,
+                status = copy.status,
+                merchant = copy.merchant,
+                syncState = copy.syncState,
+                reviewState = copy.reviewState
+            )
+        )
+        // Mark local txn as VOID as an older build would have done
+        tDao.voidTransaction(copy.id, "[Void] ${copy.merchant}")
+        val queueId = qDao.insert(
+            SyncQueueEntity(
+                transactionId = copy.id,
+                operationType = SyncQueueEntity.OP_VOID,
+                payloadJson = com.financeautomation.data.remote.AccountingRequestJsonAdapter.voidExpenseRequestToJson(voidReq),
+                status = SyncQueueEntity.STATUS_PENDING
+            )
+        )
+
+        // Sync runs delivery
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // 1. Phone must be restored (not VOID)
+        val restored = tDao.getById(copy.id)
+        assertEquals(TransactionStatus.PENDING.value, restored?.status)
+        assertEquals(copy.merchant, restored?.merchant)
+
+        // 2. Queue item must be marked FAILED with reason naming source month
+        val queueItem = qDao.getById(queueId)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, queueItem?.status)
+        assertEquals(com.financeautomation.core.utils.SyncErrorKind.CARRIED_COPY.name, queueItem?.lastErrorKind)
+        assertTrue(
+            "Detail must name source month Oct26",
+            queueItem?.lastErrorDetail?.contains("Oct26") == true
+        )
+    }
+
+    @Test
+    fun ordinaryVoidUnchangedAndVoidOriginalVoidsCopies() = runBlocking {
+        val c = carriedSplit()
+        val copy = tDao.rows.values.first { it.merchant.startsWith("[Carried from Oct26]") }
+
+        // Voiding the ORIGINAL expense still voids the original AND its carried copy
+        val voidRes = repo.voidTransaction(c.expenseId, deleteSheetRow = false)
+        assertTrue("Voiding original must succeed", voidRes is Result.Success)
+        repo.syncPendingTransactions(userInitiated = true)
+
+        assertEquals("Void", cell("Oct26", c.originalRow, "K"))
+        assertEquals("Void", cell("Nov26", c.copyRow, "K"))
+        val restoredCopy = tDao.getById(copy.id)
+        assertEquals(TransactionStatus.VOID.value, restoredCopy?.status)
+    }
 }

@@ -30,12 +30,16 @@ sealed interface VoidDecision {
         DEBT_OFFSET,
         AMBIGUOUS_DEBT_MATCH,
         DEBT_CARRIED_FORWARD,
-        SHEET_READ_FAILED
+        SHEET_READ_FAILED,
+        CARRIED_COPY
     }
 }
 
 /**
  * Exception thrown when a void operation is blocked under the all-or-nothing rule.
  */
-class VoidBlockedException(val reason: VoidDecision.BlockReason) :
-    Exception("Void blocked: ${reason.name}")
+class VoidBlockedException(
+    val reason: VoidDecision.BlockReason,
+    val sourceMonth: String? = null,
+    override val message: String = if (sourceMonth != null) "This is a carried copy of a debt from $sourceMonth. Void the original entry in $sourceMonth instead." else "Void blocked: ${reason.name}"
+) : Exception(message)
