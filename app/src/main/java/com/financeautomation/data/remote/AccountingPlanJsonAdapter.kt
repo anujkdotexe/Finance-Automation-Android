@@ -42,6 +42,9 @@ object AccountingPlanJsonAdapter {
             put("unmatched", JsonPrimitive(plan.unmatched))
             put("message", JsonPrimitive(plan.message))
             plan.workbookId?.let { put("workbook", JsonPrimitive(it)) }
+            plan.sourceWorkbookId?.let { put("sourceWorkbookId", JsonPrimitive(it)) }
+            plan.nextWorkbookId?.let { put("nextWorkbookId", JsonPrimitive(it)) }
+            plan.nextYear?.let { put("nextYear", JsonPrimitive(it)) }
 
             put("edits", buildJsonArray {
                 plan.edits.forEach { edit ->
@@ -160,7 +163,10 @@ object AccountingPlanJsonAdapter {
             excess = excess,
             unmatched = unmatched,
             message = message,
-            workbookId = root["workbook"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+            workbookId = root["workbook"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content,
+            sourceWorkbookId = root["sourceWorkbookId"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content,
+            nextWorkbookId = root["nextWorkbookId"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content,
+            nextYear = root["nextYear"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.intOrNull
         )
     }
 }

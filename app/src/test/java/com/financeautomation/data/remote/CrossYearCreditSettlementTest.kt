@@ -5,7 +5,14 @@ import com.financeautomation.core.model.Result
 import com.financeautomation.core.utils.DateSerialUtils
 import com.financeautomation.data.local.entity.SyncQueueEntity
 import com.financeautomation.data.local.entity.TransactionEntity
+import com.financeautomation.domain.model.AccountingPlan
+import com.financeautomation.domain.model.CellEdit
+import com.financeautomation.domain.model.LedgerDebit
 import com.financeautomation.domain.model.LogCreditRequest
+import com.financeautomation.domain.model.NewRow
+import com.financeautomation.domain.model.SettledRef
+import com.financeautomation.domain.model.TableType
+import com.financeautomation.domain.usecase.StoredPlanReplay
 import com.financeautomation.testutil.InMemoryInflowDao
 import com.financeautomation.testutil.InMemoryLineageDao
 import com.financeautomation.testutil.InMemoryPayableDao
@@ -65,6 +72,12 @@ class CrossYearCreditSettlementTest {
         owedToMe = owed,
         status = status,
         uuid = uuid
+    )
+
+    private fun LedgerDebitRow.toDomain(tab: String) = LedgerDebit(
+        tab = tab, row = rowNumber, uuid = uuid, dateSerial = dateSerial, timeSerial = timeSerial,
+        account = account, item = description, tripTag = tripTag, category = category,
+        total = totalAmount, companions = companions, myShare = myShare, owed = owedToMe, status = status
     )
 
     @Test
@@ -1270,5 +1283,617 @@ class CrossYearCreditSettlementTest {
 
         assertEquals("Next year workbook provider must NOT be called for mid-year credit without carried debt", 0, nextWorkbookLookupCount)
         assertEquals("Next year sheet must NOT be read", 0, nextSnapshotReadCount)
+    }
+
+    @Test
+    fun creditTouchesOnlyOldYearDebtsWhileCarriedCopyExists_writesOnlyToOldYearWorkbook() = runBlocking {
+        val decTimestamp = java.time.Instant.parse("2026-12-25T12:00:00Z").toEpochMilli()
+        val decSerial = DateSerialUtils.toDateSerial(decTimestamp)
+
+        // Riya has an open Dec26 debt (older, 200) and a carried debt (500) whose copy sits in Jan27
+        val decOpenDebit = rowToDebitRow("Dec26", 4, "txn_dec_open", "Lunch", "Riya", 200.0, 200.0, "Pending", dateSerial = decSerial)
+        val decCarriedDebit = rowToDebitRow("Dec26", 5, "txn_dec_carried", "Dinner", "Riya", 500.0, 500.0, "Carried Fwd", dateSerial = decSerial)
+        val janCarriedDebit = rowToDebitRow("Jan27", 4, "txn_jan_carried", "[Carried from Dec26] Dinner", "Riya", 500.0, 500.0, "Pending", dateSerial = decSerial)
+
+        val snapshot2026 = LedgerWorkbookSnapshot(
+            spreadsheetId = "sheet_2026",
+            monthTabs = listOf(MonthTabSnapshot("Dec26", 1, listOf(decOpenDebit, decCarriedDebit), emptyList(), emptyList())),
+            isComplete = true
+        )
+        val snapshot2027 = LedgerWorkbookSnapshot(
+            spreadsheetId = "sheet_2027",
+            monthTabs = listOf(MonthTabSnapshot("Jan27", 2, listOf(janCarriedDebit), emptyList(), emptyList())),
+            isComplete = true
+        )
+
+        val recordedWrites = mutableListOf<Pair<String, String>>()
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = URLDecoder.decode(req.url.toString(), "UTF-8")
+            val buffer = okio.Buffer()
+            req.body?.writeTo(buffer)
+            val bodyStr = buffer.readUtf8()
+
+            // Strict workbook tab rejection: sheet_2027 has no Dec26, sheet_2026 has no Jan27
+            fun targetsTab(tab: String): Boolean {
+                val tabPattern = Regex("""['"]?${Regex.escape(tab)}['"]?!""", RegexOption.IGNORE_CASE)
+                if (tabPattern.containsMatchIn(url)) return true
+                val rangeRegex = Regex(""""range"\s*:\s*"([^"]+)"""")
+                for (m in rangeRegex.findAll(bodyStr)) {
+                    if (tabPattern.containsMatchIn(m.groupValues[1])) return true
+                }
+                return false
+            }
+
+            if (url.contains("sheet_2027") && targetsTab("Dec26")) {
+                throw IllegalStateException("sheet_2027 has no Dec26 tab! Request rejected: $url, body: $bodyStr")
+            }
+            if (url.contains("sheet_2026") && targetsTab("Jan27")) {
+                throw IllegalStateException("sheet_2026 has no Jan27 tab! Request rejected: $url, body: $bodyStr")
+            }
+
+            if (req.method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/") || url.contains(":append"))) {
+                val wb = if (url.contains("sheet_2027")) "sheet_2027" else "sheet_2026"
+                recordedWrites.add(wb to url)
+            }
+
+            val respBody = when {
+                url.contains("!${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}4:${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}") -> {
+                    if (url.contains("sheet_2027")) """{"values":[["txn_jan_carried"]]}"""
+                    else """{"values":[["txn_dec_open"],["txn_dec_carried"]]}"""
+                }
+                url.contains("!${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}4:${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}") -> {
+                    """{"values":[]}"""
+                }
+                else -> "{}"
+            }
+
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(respBody.toResponseBody(jsonMedia)).build()
+        }
+
+        val client = object : GoogleSheetsClient(OkHttpClient.Builder().addInterceptor(interceptor).build()) {
+            override suspend fun readLedgerSnapshot(spreadsheetId: String, tabFilter: ((String) -> Boolean)?): Result<LedgerWorkbookSnapshot> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> Result.Success(snapshot2026)
+                    "sheet_2027" -> Result.Success(snapshot2027)
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun getSheetTabsWithIds(spreadsheetId: String): Result<Map<String, Int>> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> Result.Success(mapOf("Dec26" to 1))
+                    "sheet_2027" -> Result.Success(mapOf("Jan27" to 2))
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun ensureMonthTabReady(spreadsheetId: String, tabName: String): Result<Unit> = Result.Success(Unit)
+        }
+
+        val tDao = InMemoryTransactionDao()
+        val qDao = InMemoryQueueDao()
+        val iDao = InMemoryInflowDao()
+        val lDao = InMemoryLineageDao()
+        val pDao = InMemoryPayableDao()
+
+        tDao.insert(TransactionEntity(id = "txn_dec_open", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 200.0, myShare = 0.0, owedToMe = 200.0, status = "Pending", merchant = "Lunch", category = "Other", account = "Cash", companions = "Riya"))
+        tDao.insert(TransactionEntity(id = "txn_jan_carried", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 500.0, myShare = 0.0, owedToMe = 500.0, status = "Pending", merchant = "[Carried from Dec26] Dinner", category = "Other", account = "Cash", companions = "Riya"))
+
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), null),
+            syncQueueDao = qDao,
+            lineageDao = lDao,
+            transactionDao = tDao,
+            inflowDao = iDao,
+            payableDao = pDao,
+            nextWorkbookIdProvider = { year -> if (year == 2027) "sheet_2027" else null },
+            clock = { decTimestamp }
+        )
+
+        // Dec payment of 200 touches ONLY the open Dec26 debt of 200
+        val creditReq = LogCreditRequest(
+            requestId = "credit_only_old",
+            settler = "Riya",
+            amount = 200.0,
+            account = "Cash",
+            inflowType = "Settlement",
+            reason = "Lunch payback",
+            timestamp = decTimestamp,
+            explicitRefs = emptyList()
+        )
+        val queueItem = SyncQueueEntity(
+            id = 901L,
+            transactionId = "credit_only_old",
+            operationType = "LOG_CREDIT",
+            payloadJson = AccountingRequestJsonAdapter.creditRequestToJson(creditReq)
+        )
+        qDao.insert(queueItem)
+
+        val result = executor.executeLogCredit(qDao.getById(901L)!!, "sheet_2026", "Dec26")
+        assertTrue("executeLogCredit must succeed: $result", result is Result.Success)
+
+        // All writes must be to sheet_2026 only; sheet_2027 MUST NOT be written to!
+        assertTrue("Writes must occur", recordedWrites.isNotEmpty())
+        assertTrue("Every write must target sheet_2026", recordedWrites.all { it.first == "sheet_2026" })
+        assertEquals("Zero writes to sheet_2027", 0, recordedWrites.count { it.first == "sheet_2027" })
+
+        // Room state: txn_dec_open settled, txn_jan_carried untouched
+        assertEquals("Settled", tDao.getById("txn_dec_open")?.status)
+        assertEquals("Pending", tDao.getById("txn_jan_carried")?.status)
+    }
+
+    @Test
+    fun twoWorkbookCreditBothWritesFailThenRetry() = runBlocking {
+        val decTimestamp = java.time.Instant.parse("2026-12-25T12:00:00Z").toEpochMilli()
+        val decSerial = DateSerialUtils.toDateSerial(decTimestamp)
+
+        val decDebit = rowToDebitRow("Dec26", 4, "txn_dec_1", "Lunch", "Riya", 200.0, 200.0, "Pending", dateSerial = decSerial)
+        val decCarriedDebit = rowToDebitRow("Dec26", 5, "txn_dec_carried_1", "Dinner", "Riya", 300.0, 300.0, "Carried Fwd", dateSerial = decSerial)
+        val janCarriedDebit = rowToDebitRow("Jan27", 4, "txn_jan_1", "[Carried from Dec26] Dinner", "Riya", 300.0, 300.0, "Pending", dateSerial = decSerial)
+
+        var sheet2026HasInflow = false
+        var sheet2026Settled = false
+        var sheet2027Settled = false
+
+        var failWrites = true
+        val recordedWrites = mutableListOf<Pair<String, String>>()
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = URLDecoder.decode(req.url.toString(), "UTF-8")
+            val buffer = okio.Buffer()
+            req.body?.writeTo(buffer)
+            val bodyStr = buffer.readUtf8()
+
+            fun targetsTab(tab: String): Boolean {
+                val tabPattern = Regex("""['"]?${Regex.escape(tab)}['"]?!""", RegexOption.IGNORE_CASE)
+                if (tabPattern.containsMatchIn(url)) return true
+                val rangeRegex = Regex(""""range"\s*:\s*"([^"]+)"""")
+                for (m in rangeRegex.findAll(bodyStr)) {
+                    if (tabPattern.containsMatchIn(m.groupValues[1])) return true
+                }
+                return false
+            }
+
+            if (url.contains("sheet_2027") && targetsTab("Dec26")) {
+                throw IllegalStateException("sheet_2027 has no Dec26 tab! Request rejected: $url, body: $bodyStr")
+            }
+            if (url.contains("sheet_2026") && targetsTab("Jan27")) {
+                throw IllegalStateException("sheet_2026 has no Jan27 tab! Request rejected: $url, body: $bodyStr")
+            }
+
+            if (req.method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/") || url.contains(":append"))) {
+                val wb = if (url.contains("sheet_2027")) "sheet_2027" else "sheet_2026"
+                recordedWrites.add(wb to url)
+                if (failWrites) {
+                    throw IOException("Network error writing to $wb")
+                }
+                if (wb == "sheet_2026") {
+                    sheet2026HasInflow = true
+                    sheet2026Settled = true
+                } else {
+                    sheet2027Settled = true
+                }
+            }
+
+            val respBody = when {
+                url.contains("!${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}4:${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}") -> {
+                    if (url.contains("sheet_2027")) """{"values":[["txn_jan_1"]]}"""
+                    else """{"values":[["txn_dec_1"],["txn_dec_carried_1"]]}"""
+                }
+                url.contains("!${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}4:${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}") -> {
+                    if (sheet2026HasInflow) """{"values":[["credit_both_fail"]]}""" else """{"values":[]}"""
+                }
+                else -> "{}"
+            }
+
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(respBody.toResponseBody(jsonMedia)).build()
+        }
+
+        val client = object : GoogleSheetsClient(OkHttpClient.Builder().addInterceptor(interceptor).build()) {
+            override suspend fun readLedgerSnapshot(spreadsheetId: String, tabFilter: ((String) -> Boolean)?): Result<LedgerWorkbookSnapshot> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> {
+                        val d = if (sheet2026Settled) decDebit.copy(owedToMe = 0.0, status = "Settled") else decDebit
+                        val inflows = if (sheet2026HasInflow) listOf(LedgerInflowRow(4, decSerial, 0.5, "Cash", "Settlement", "Riya", "Combined payback", 500.0, "", "credit_both_fail")) else emptyList()
+                        Result.Success(LedgerWorkbookSnapshot("sheet_2026", listOf(MonthTabSnapshot("Dec26", 1, listOf(d, decCarriedDebit), emptyList(), inflows)), isComplete = true))
+                    }
+                    "sheet_2027" -> {
+                        val d = if (sheet2027Settled) janCarriedDebit.copy(owedToMe = 0.0, status = "Settled") else janCarriedDebit
+                        Result.Success(LedgerWorkbookSnapshot("sheet_2027", listOf(MonthTabSnapshot("Jan27", 2, listOf(d), emptyList(), emptyList())), isComplete = true))
+                    }
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun getSheetTabsWithIds(spreadsheetId: String): Result<Map<String, Int>> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> Result.Success(mapOf("Dec26" to 1))
+                    "sheet_2027" -> Result.Success(mapOf("Jan27" to 2))
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun ensureMonthTabReady(spreadsheetId: String, tabName: String): Result<Unit> = Result.Success(Unit)
+        }
+
+        val tDao = InMemoryTransactionDao()
+        val qDao = InMemoryQueueDao()
+        val iDao = InMemoryInflowDao()
+        val lDao = InMemoryLineageDao()
+        val pDao = InMemoryPayableDao()
+
+        tDao.insert(TransactionEntity(id = "txn_dec_1", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 200.0, myShare = 0.0, owedToMe = 200.0, status = "Pending", merchant = "Lunch", category = "Other", account = "Cash", companions = "Riya"))
+        tDao.insert(TransactionEntity(id = "txn_dec_carried_1", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 300.0, myShare = 0.0, owedToMe = 300.0, status = "Carried Fwd", merchant = "Dinner", category = "Other", account = "Cash", companions = "Riya"))
+        tDao.insert(TransactionEntity(id = "txn_jan_1", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 300.0, myShare = 0.0, owedToMe = 300.0, status = "Pending", merchant = "[Carried from Dec26] Dinner", category = "Other", account = "Cash", companions = "Riya"))
+
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), null),
+            syncQueueDao = qDao,
+            lineageDao = lDao,
+            transactionDao = tDao,
+            inflowDao = iDao,
+            payableDao = pDao,
+            nextWorkbookIdProvider = { year -> if (year == 2027) "sheet_2027" else null },
+            clock = { decTimestamp }
+        )
+
+        val creditReq = LogCreditRequest(
+            requestId = "credit_both_fail",
+            settler = "Riya",
+            amount = 500.0,
+            account = "Cash",
+            inflowType = "Settlement",
+            reason = "Combined payback",
+            timestamp = decTimestamp,
+            explicitRefs = emptyList()
+        )
+        val queueItem = SyncQueueEntity(
+            id = 902L,
+            transactionId = "credit_both_fail",
+            operationType = "LOG_CREDIT",
+            payloadJson = AccountingRequestJsonAdapter.creditRequestToJson(creditReq)
+        )
+        qDao.insert(queueItem)
+
+        // Attempt 1: fails
+        val result1 = executor.executeLogCredit(qDao.getById(902L)!!, "sheet_2026", "Dec26")
+        assertTrue("Attempt 1 must fail: $result1", result1 is Result.Error)
+
+        // Attempt 2 (retry): network restored
+        failWrites = false
+        val preRetryWritesCount = recordedWrites.size
+        val result2 = executor.executeLogCredit(qDao.getById(902L)!!, "sheet_2026", "Dec26")
+        assertTrue("Attempt 2 retry must succeed: $result2", result2 is Result.Success)
+
+        val retryWrites = recordedWrites.drop(preRetryWritesCount)
+        assertTrue("Retry wrote to sheet_2026", retryWrites.any { it.first == "sheet_2026" })
+        assertTrue("Retry wrote to sheet_2027", retryWrites.any { it.first == "sheet_2027" })
+
+        assertEquals("Settled", tDao.getById("txn_dec_1")?.status)
+        assertEquals("Settled", tDao.getById("txn_jan_1")?.status)
+    }
+
+    @Test
+    fun twoWorkbookCreditNextYearSucceedsOldYearFailsThenRetry() = runBlocking {
+        val decTimestamp = java.time.Instant.parse("2026-12-25T12:00:00Z").toEpochMilli()
+        val decSerial = DateSerialUtils.toDateSerial(decTimestamp)
+
+        val decDebit = rowToDebitRow("Dec26", 4, "txn_dec_ny_first", "Lunch", "Riya", 200.0, 200.0, "Pending", dateSerial = decSerial)
+        val decCarriedDebit = rowToDebitRow("Dec26", 5, "txn_dec_carried_ny", "Dinner", "Riya", 300.0, 300.0, "Carried Fwd", dateSerial = decSerial)
+        val janCarriedDebit = rowToDebitRow("Jan27", 4, "txn_jan_ny_first", "[Carried from Dec26] Dinner", "Riya", 300.0, 300.0, "Pending", dateSerial = decSerial)
+
+        var sheet2026HasInflow = false
+        var sheet2026Settled = false
+        var sheet2027Settled = true // Next year already succeeded
+
+        var failSheet2026 = true
+        val recordedWrites = mutableListOf<Pair<String, String>>()
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = URLDecoder.decode(req.url.toString(), "UTF-8")
+            val buffer = okio.Buffer()
+            req.body?.writeTo(buffer)
+            val bodyStr = buffer.readUtf8()
+
+            fun targetsTab(tab: String): Boolean {
+                val tabPattern = Regex("""['"]?${Regex.escape(tab)}['"]?!""", RegexOption.IGNORE_CASE)
+                if (tabPattern.containsMatchIn(url)) return true
+                val rangeRegex = Regex(""""range"\s*:\s*"([^"]+)"""")
+                for (m in rangeRegex.findAll(bodyStr)) {
+                    if (tabPattern.containsMatchIn(m.groupValues[1])) return true
+                }
+                return false
+            }
+
+            if (url.contains("sheet_2027") && targetsTab("Dec26")) {
+                throw IllegalStateException("sheet_2027 has no Dec26 tab! Request rejected: $url, body: $bodyStr")
+            }
+            if (url.contains("sheet_2026") && targetsTab("Jan27")) {
+                throw IllegalStateException("sheet_2026 has no Jan27 tab! Request rejected: $url, body: $bodyStr")
+            }
+
+            if (req.method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/") || url.contains(":append"))) {
+                val wb = if (url.contains("sheet_2027")) "sheet_2027" else "sheet_2026"
+                recordedWrites.add(wb to url)
+                if (wb == "sheet_2026" && failSheet2026) {
+                    throw IOException("Network error writing to sheet_2026")
+                }
+                if (wb == "sheet_2026") {
+                    sheet2026HasInflow = true
+                    sheet2026Settled = true
+                } else {
+                    sheet2027Settled = true
+                }
+            }
+
+            val respBody = when {
+                url.contains("!${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}4:${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}") -> {
+                    if (url.contains("sheet_2027")) """{"values":[["txn_jan_ny_first"]]}"""
+                    else """{"values":[["txn_dec_ny_first"],["txn_dec_carried_ny"]]}"""
+                }
+                url.contains("!${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}4:${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}") -> {
+                    if (sheet2026HasInflow) """{"values":[["credit_ny_first"]]}""" else """{"values":[]}"""
+                }
+                else -> "{}"
+            }
+
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(respBody.toResponseBody(jsonMedia)).build()
+        }
+
+        val client = object : GoogleSheetsClient(OkHttpClient.Builder().addInterceptor(interceptor).build()) {
+            override suspend fun readLedgerSnapshot(spreadsheetId: String, tabFilter: ((String) -> Boolean)?): Result<LedgerWorkbookSnapshot> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> {
+                        val d = if (sheet2026Settled) decDebit.copy(owedToMe = 0.0, status = "Settled") else decDebit
+                        val inflows = if (sheet2026HasInflow) listOf(LedgerInflowRow(4, decSerial, 0.5, "Cash", "Settlement", "Riya", "NY First payback", 500.0, "", "credit_ny_first")) else emptyList()
+                        Result.Success(LedgerWorkbookSnapshot("sheet_2026", listOf(MonthTabSnapshot("Dec26", 1, listOf(d, decCarriedDebit), emptyList(), inflows)), isComplete = true))
+                    }
+                    "sheet_2027" -> {
+                        val d = if (sheet2027Settled) janCarriedDebit.copy(owedToMe = 0.0, status = "Settled") else janCarriedDebit
+                        Result.Success(LedgerWorkbookSnapshot("sheet_2027", listOf(MonthTabSnapshot("Jan27", 2, listOf(d), emptyList(), emptyList())), isComplete = true))
+                    }
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun getSheetTabsWithIds(spreadsheetId: String): Result<Map<String, Int>> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> Result.Success(mapOf("Dec26" to 1))
+                    "sheet_2027" -> Result.Success(mapOf("Jan27" to 2))
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun ensureMonthTabReady(spreadsheetId: String, tabName: String): Result<Unit> = Result.Success(Unit)
+        }
+
+        val tDao = InMemoryTransactionDao()
+        val qDao = InMemoryQueueDao()
+        val iDao = InMemoryInflowDao()
+        val lDao = InMemoryLineageDao()
+        val pDao = InMemoryPayableDao()
+
+        tDao.insert(TransactionEntity(id = "txn_dec_ny_first", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 200.0, myShare = 0.0, owedToMe = 200.0, status = "Pending", merchant = "Lunch", category = "Other", account = "Cash", companions = "Riya"))
+        tDao.insert(TransactionEntity(id = "txn_dec_carried_ny", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 300.0, myShare = 0.0, owedToMe = 300.0, status = "Carried Fwd", merchant = "Dinner", category = "Other", account = "Cash", companions = "Riya"))
+        tDao.insert(TransactionEntity(id = "txn_jan_ny_first", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 300.0, myShare = 0.0, owedToMe = 300.0, status = "Pending", merchant = "[Carried from Dec26] Dinner", category = "Other", account = "Cash", companions = "Riya"))
+
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), null),
+            syncQueueDao = qDao,
+            lineageDao = lDao,
+            transactionDao = tDao,
+            inflowDao = iDao,
+            payableDao = pDao,
+            nextWorkbookIdProvider = { year -> if (year == 2027) "sheet_2027" else null },
+            clock = { decTimestamp }
+        )
+
+        val creditReq = LogCreditRequest(
+            requestId = "credit_ny_first",
+            settler = "Riya",
+            amount = 500.0,
+            account = "Cash",
+            inflowType = "Settlement",
+            reason = "NY First payback",
+            timestamp = decTimestamp,
+            explicitRefs = emptyList()
+        )
+        val plannedPlan = AccountingPlan(
+            edits = listOf(
+                CellEdit("Dec26", 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME, 0.0, "txn_dec_ny_first"),
+                CellEdit("Dec26", 4, SheetSchemaConstants.COL_LETTER_DEBIT_STATUS, "Settled", "txn_dec_ny_first"),
+                CellEdit("Jan27", 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME, 0.0, "txn_jan_ny_first"),
+                CellEdit("Jan27", 4, SheetSchemaConstants.COL_LETTER_DEBIT_STATUS, "Settled", "txn_jan_ny_first")
+            ),
+            appends = listOf(
+                NewRow(
+                    table = TableType.INFLOW,
+                    tab = "Dec26",
+                    cells = listOf(decSerial, 0.5, "Cash", "Settlement", "Riya", "NY First payback", 500.0, "", "credit_ny_first"),
+                    uuid = "credit_ny_first"
+                )
+            ),
+            settled = listOf(
+                SettledRef("Dec26", 4, "txn_dec_ny_first", 200.0, 0.0),
+                SettledRef("Jan27", 4, "txn_jan_ny_first", 300.0, 0.0)
+            ),
+            sourceWorkbookId = "sheet_2026",
+            nextWorkbookId = "sheet_2027",
+            nextYear = 2027
+        ).let { StoredPlanReplay.withExpectedValues(it, listOf(decDebit.toDomain("Dec26"), janCarriedDebit.toDomain("Jan27")), emptyList()) }
+
+        val queueItem = SyncQueueEntity(
+            id = 903L,
+            transactionId = "credit_ny_first",
+            operationType = "LOG_CREDIT",
+            payloadJson = AccountingRequestJsonAdapter.creditRequestToJson(creditReq),
+            planJson = AccountingPlanJsonAdapter.toJson(plannedPlan)
+        )
+        qDao.insert(queueItem)
+
+        // Attempt 1: sheet_2026 fails, while sheet_2027 was already written
+        val result1 = executor.executeLogCredit(qDao.getById(903L)!!, "sheet_2026", "Dec26")
+        assertTrue("Attempt 1 must fail: $result1", result1 is Result.Error)
+
+        // Attempt 2 (retry): sheet_2026 succeeds, sheet_2027 not duplicated
+        failSheet2026 = false
+        val preRetryWritesCount = recordedWrites.size
+        val result2 = executor.executeLogCredit(qDao.getById(903L)!!, "sheet_2026", "Dec26")
+        assertTrue("Attempt 2 retry must succeed: $result2", result2 is Result.Success)
+
+        val retryWrites = recordedWrites.drop(preRetryWritesCount)
+        assertTrue("Retry wrote to sheet_2026", retryWrites.any { it.first == "sheet_2026" })
+        assertEquals("Retry did not duplicate sheet_2027 write", 0, retryWrites.count { it.first == "sheet_2027" })
+
+        assertEquals("Settled", tDao.getById("txn_dec_ny_first")?.status)
+        assertEquals("Settled", tDao.getById("txn_jan_ny_first")?.status)
+    }
+
+    @Test
+    fun twoWorkbookCreditOldYearReplyLostThenRetry() = runBlocking {
+        val decTimestamp = java.time.Instant.parse("2026-12-25T12:00:00Z").toEpochMilli()
+        val decSerial = DateSerialUtils.toDateSerial(decTimestamp)
+
+        val decDebit = rowToDebitRow("Dec26", 4, "txn_dec_lost", "Lunch", "Riya", 200.0, 200.0, "Pending", dateSerial = decSerial)
+        val decCarriedDebit = rowToDebitRow("Dec26", 5, "txn_dec_carried_lost", "Dinner", "Riya", 300.0, 300.0, "Carried Fwd", dateSerial = decSerial)
+        val janCarriedDebit = rowToDebitRow("Jan27", 4, "txn_jan_lost", "[Carried from Dec26] Dinner", "Riya", 300.0, 300.0, "Pending", dateSerial = decSerial)
+
+        var sheet2026HasInflow = false
+        var sheet2026Settled = false
+        var sheet2027Settled = false
+
+        var throwOnLost2026 = true
+        val recordedWrites = mutableListOf<Pair<String, String>>()
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = URLDecoder.decode(req.url.toString(), "UTF-8")
+            val buffer = okio.Buffer()
+            req.body?.writeTo(buffer)
+            val bodyStr = buffer.readUtf8()
+
+            fun targetsTab(tab: String): Boolean {
+                val tabPattern = Regex("""['"]?${Regex.escape(tab)}['"]?!""", RegexOption.IGNORE_CASE)
+                if (tabPattern.containsMatchIn(url)) return true
+                val rangeRegex = Regex(""""range"\s*:\s*"([^"]+)"""")
+                for (m in rangeRegex.findAll(bodyStr)) {
+                    if (tabPattern.containsMatchIn(m.groupValues[1])) return true
+                }
+                return false
+            }
+
+            if (url.contains("sheet_2027") && targetsTab("Dec26")) {
+                throw IllegalStateException("sheet_2027 has no Dec26 tab! Request rejected: $url, body: $bodyStr")
+            }
+            if (url.contains("sheet_2026") && targetsTab("Jan27")) {
+                throw IllegalStateException("sheet_2026 has no Jan27 tab! Request rejected: $url, body: $bodyStr")
+            }
+
+            if (req.method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/") || url.contains(":append"))) {
+                val wb = if (url.contains("sheet_2027")) "sheet_2027" else "sheet_2026"
+                recordedWrites.add(wb to url)
+                if (wb == "sheet_2026") {
+                    sheet2026HasInflow = true
+                    sheet2026Settled = true
+                    if (throwOnLost2026) {
+                        throw IOException("Server written, but reply timed out for sheet_2026")
+                    }
+                } else {
+                    sheet2027Settled = true
+                }
+            }
+
+            val respBody = when {
+                url.contains("!${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}4:${SheetSchemaConstants.COL_LETTER_DEBIT_UUID}") -> {
+                    if (url.contains("sheet_2027")) """{"values":[["txn_jan_lost"]]}"""
+                    else """{"values":[["txn_dec_lost"],["txn_dec_carried_lost"]]}"""
+                }
+                url.contains("!${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}4:${SheetSchemaConstants.COL_LETTER_INFLOW_UUID}") -> {
+                    if (sheet2026HasInflow) """{"values":[["credit_lost_2026"]]}""" else """{"values":[]}"""
+                }
+                else -> "{}"
+            }
+
+            Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body(respBody.toResponseBody(jsonMedia)).build()
+        }
+
+        val client = object : GoogleSheetsClient(OkHttpClient.Builder().addInterceptor(interceptor).build()) {
+            override suspend fun readLedgerSnapshot(spreadsheetId: String, tabFilter: ((String) -> Boolean)?): Result<LedgerWorkbookSnapshot> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> {
+                        val d = if (sheet2026Settled) decDebit.copy(owedToMe = 0.0, status = "Settled") else decDebit
+                        val inflows = if (sheet2026HasInflow) listOf(LedgerInflowRow(4, decSerial, 0.5, "Cash", "Settlement", "Riya", "Lost 2026 payback", 500.0, "", "credit_lost_2026")) else emptyList()
+                        Result.Success(LedgerWorkbookSnapshot("sheet_2026", listOf(MonthTabSnapshot("Dec26", 1, listOf(d, decCarriedDebit), emptyList(), inflows)), isComplete = true))
+                    }
+                    "sheet_2027" -> {
+                        val d = if (sheet2027Settled) janCarriedDebit.copy(owedToMe = 0.0, status = "Settled") else janCarriedDebit
+                        Result.Success(LedgerWorkbookSnapshot("sheet_2027", listOf(MonthTabSnapshot("Jan27", 2, listOf(d), emptyList(), emptyList())), isComplete = true))
+                    }
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun getSheetTabsWithIds(spreadsheetId: String): Result<Map<String, Int>> =
+                when (spreadsheetId) {
+                    "sheet_2026" -> Result.Success(mapOf("Dec26" to 1))
+                    "sheet_2027" -> Result.Success(mapOf("Jan27" to 2))
+                    else -> Result.Error(IOException("Unknown sheet $spreadsheetId"))
+                }
+            override suspend fun ensureMonthTabReady(spreadsheetId: String, tabName: String): Result<Unit> = Result.Success(Unit)
+        }
+
+        val tDao = InMemoryTransactionDao()
+        val qDao = InMemoryQueueDao()
+        val iDao = InMemoryInflowDao()
+        val lDao = InMemoryLineageDao()
+        val pDao = InMemoryPayableDao()
+
+        tDao.insert(TransactionEntity(id = "txn_dec_lost", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 200.0, myShare = 0.0, owedToMe = 200.0, status = "Pending", merchant = "Lunch", category = "Other", account = "Cash", companions = "Riya"))
+        tDao.insert(TransactionEntity(id = "txn_dec_carried_lost", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 300.0, myShare = 0.0, owedToMe = 300.0, status = "Carried Fwd", merchant = "Dinner", category = "Other", account = "Cash", companions = "Riya"))
+        tDao.insert(TransactionEntity(id = "txn_jan_lost", timestamp = decTimestamp, dateSerial = decSerial, timeSerial = 0.5, totalAmount = 300.0, myShare = 0.0, owedToMe = 300.0, status = "Pending", merchant = "[Carried from Dec26] Dinner", category = "Other", account = "Cash", companions = "Riya"))
+
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), null),
+            syncQueueDao = qDao,
+            lineageDao = lDao,
+            transactionDao = tDao,
+            inflowDao = iDao,
+            payableDao = pDao,
+            nextWorkbookIdProvider = { year -> if (year == 2027) "sheet_2027" else null },
+            clock = { decTimestamp }
+        )
+
+        val creditReq = LogCreditRequest(
+            requestId = "credit_lost_2026",
+            settler = "Riya",
+            amount = 500.0,
+            account = "Cash",
+            inflowType = "Settlement",
+            reason = "Lost 2026 payback",
+            timestamp = decTimestamp,
+            explicitRefs = emptyList()
+        )
+        val queueItem = SyncQueueEntity(
+            id = 904L,
+            transactionId = "credit_lost_2026",
+            operationType = "LOG_CREDIT",
+            payloadJson = AccountingRequestJsonAdapter.creditRequestToJson(creditReq)
+        )
+        qDao.insert(queueItem)
+
+        // Attempt 1: sheet_2026 reply lost
+        val result1 = executor.executeLogCredit(qDao.getById(904L)!!, "sheet_2026", "Dec26")
+        assertTrue("Attempt 1 must fail due to reply lost: $result1", result1 is Result.Error)
+
+        // Attempt 2 (retry): sheet_2026 detects AlreadyWritten, sheet_2027 sends
+        throwOnLost2026 = false
+        val preRetryWritesCount = recordedWrites.size
+        val result2 = executor.executeLogCredit(qDao.getById(904L)!!, "sheet_2026", "Dec26")
+        assertTrue("Attempt 2 retry must succeed: $result2", result2 is Result.Success)
+
+        val retryWrites = recordedWrites.drop(preRetryWritesCount)
+        assertEquals("Retry did not duplicate sheet_2026 write", 0, retryWrites.count { it.first == "sheet_2026" })
+        assertTrue("Retry wrote to sheet_2027", retryWrites.any { it.first == "sheet_2027" })
+
+        assertEquals("Settled", tDao.getById("txn_dec_lost")?.status)
+        assertEquals("Settled", tDao.getById("txn_jan_lost")?.status)
     }
 }
