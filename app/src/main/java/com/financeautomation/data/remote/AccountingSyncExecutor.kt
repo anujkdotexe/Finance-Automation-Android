@@ -589,7 +589,7 @@ open class AccountingSyncExecutor(
         var nextSnapshot: LedgerWorkbookSnapshot? = null
         var sourceSpreadsheetId: String? = null
         if (plan.edits.isEmpty() && plan.appends.isEmpty()) {
-            val next = repaymentInNextWorkbook(req, dateSerial, spreadsheetId)
+            val next = repaymentInNextWorkbook(req, dateSerial, spreadsheetId, tabName)
             if (next is Result.Error) return Result.Error(next.exception)
             val found = (next as Result.Success).data
                 ?: return Result.Error(com.financeautomation.core.utils.NoOpenDebtException())
@@ -597,7 +597,7 @@ open class AccountingSyncExecutor(
             nextSnapshot = found.second
         } else if (plan.excess > Tolerances.MONEY_LEFT) {
             val excessReq = req.copy(amount = plan.excess, explicitRef = null)
-            val next = repaymentInNextWorkbook(excessReq, dateSerial, spreadsheetId)
+            val next = repaymentInNextWorkbook(excessReq, dateSerial, spreadsheetId, tabName)
             if (next is Result.Error) return Result.Error(next.exception)
             val found = (next as Result.Success).data
             if (found != null) {
@@ -660,7 +660,8 @@ open class AccountingSyncExecutor(
     private suspend fun repaymentInNextWorkbook(
         req: com.financeautomation.domain.model.LogRepaymentRequest,
         paidSerial: Int,
-        currentSpreadsheetId: String
+        currentSpreadsheetId: String,
+        paymentTab: String
     ): Result<Pair<AccountingPlan, LedgerWorkbookSnapshot>?> {
         val nextYear = DateSerialUtils.fromDateSerial(paidSerial).year + 1
         val provider = nextWorkbookIdProvider ?: return Result.Success(null)
@@ -683,16 +684,15 @@ open class AccountingSyncExecutor(
             val owedSince = row.dateIncurredSerial
             row.whatFor.startsWith("[Carried from", ignoreCase = true) && owedSince != null && owedSince <= paidSerial
         }
-        // Money left over after the debts is recorded in the latest month that holds one of them
-        val tab = carriedOver
-            .filter { row ->
-                (row.status == "Pending" || row.status == "Partial") &&
-                    AccountingUtils.tokens(row.paidBy).any { AccountingUtils.eq(it, req.creditor) }
-            }
-            .maxByOrNull { parseMonthKey(it.tab) ?: 0 }?.tab
-            ?: return Result.Success(null)
+        val hasOpenCarriedDebt = carriedOver.any { row ->
+            (row.status == "Pending" || row.status == "Partial") &&
+                AccountingUtils.tokens(row.paidBy).any { AccountingUtils.eq(it, req.creditor) }
+        }
+        if (!hasOpenCarriedDebt) return Result.Success(null)
 
-        val plan = planRepayment(req, tab, carriedOver)
+        // Money left over after the debts was spent on the payment date, so its row stays in the payment's own
+        // month and year. Only the debt edits go to the next year's workbook.
+        val plan = planRepayment(req, paymentTab, carriedOver)
         if (plan.edits.isEmpty()) return Result.Success(null)
         return Result.Success(
             plan.copy(
