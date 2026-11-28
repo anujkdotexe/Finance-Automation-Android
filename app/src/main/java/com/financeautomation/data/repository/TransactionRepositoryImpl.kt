@@ -1,7 +1,5 @@
 package com.financeautomation.data.repository
 
-import java.util.concurrent.ConcurrentHashMap
-
 import com.financeautomation.core.constants.SheetSchemaConstants
 import com.financeautomation.core.model.Result
 import com.financeautomation.core.utils.Diagnostics
@@ -61,9 +59,6 @@ import com.financeautomation.domain.repository.PreferencesRepository
 import com.financeautomation.domain.repository.TransactionRepository
 import com.financeautomation.domain.usecase.CalculateSplitUseCase
 import com.financeautomation.domain.usecase.NettingUseCase
-import com.financeautomation.domain.usecase.RepaymentOrder
-import com.financeautomation.domain.usecase.SettlementWaterfallUseCase
-import com.financeautomation.domain.usecase.StoredPlanReplay
 import com.financeautomation.domain.usecase.SyncConfigUseCase
 import com.financeautomation.domain.usecase.VoidTransactionUseCase
 import com.financeautomation.domain.utils.AccountingUtils
@@ -125,8 +120,6 @@ class TransactionRepositoryImpl(
     private val tripsSheetSyncCoordinatorProvider: (() -> com.financeautomation.data.remote.TripsSheetSyncCoordinator)? = null,
     private val subscriptionCycleDao: com.financeautomation.data.local.dao.SubscriptionCycleDao? = null
 ) : TransactionRepository {
-
-    private val settlementWaterfallUseCase: SettlementWaterfallUseCase = SettlementWaterfallUseCase()
 
     constructor(
         transactionDao: TransactionDao,
@@ -307,27 +300,14 @@ class TransactionRepositoryImpl(
         }
     }
 
-    /** True when the stored plan or candidate debits of a friend paid delivery offsets part or all of the debt. */
-    private suspend fun deliveryNetsDebt(item: SyncQueueEntity, expenseTotal: Double): Boolean {
-        val planJson = item.planJson
-        if (planJson != null) {
-            val cells = AccountingPlanJsonAdapter.fromJson(planJson).appends
-                .firstOrNull { it.table == TableType.PAYABLE }?.cells ?: return false
-            val amount = cells.getOrNull(4)?.toString()?.toDoubleOrNull()
-            val status = cells.getOrNull(6)?.toString().orEmpty()
-            return status.equals("Repaid", ignoreCase = true) || (amount != null && amount < expenseTotal - 0.01)
-        }
-        val req = runCatching { AccountingRequestJsonAdapter.payableRequestFromJson(item.payloadJson) }.getOrNull() ?: return false
-        val tDao = resolveTransactionDao()
-        val openDebits = runCatching { tDao.getOpenDebits() }.getOrDefault(emptyList())
-        val entryYear = DateSerialUtils.fromDateSerial(DateSerialUtils.toDateSerial(req.timestamp)).year
-        val candidateDebits = openDebits.filter { txn ->
-            val txnYear = DateSerialUtils.fromDateSerial(txn.dateSerial ?: DateSerialUtils.toDateSerial(txn.timestamp)).year
-            txnYear == entryYear &&
-            !txn.merchant.startsWith("[Carried", ignoreCase = true) &&
-            AccountingUtils.tokens(txn.companions).any { AccountingUtils.eq(it, req.creditor) }
-        }
-        return candidateDebits.isNotEmpty() && candidateDebits.any { (baseDebitOwed[it.id] ?: it.owedToMe) > 0.001 }
+    /** True when the stored plan of a friend paid delivery offsets part or all of the debt. */
+    private fun deliveryNetsDebt(item: SyncQueueEntity, expenseTotal: Double): Boolean {
+        val planJson = item.planJson ?: return false
+        val cells = AccountingPlanJsonAdapter.fromJson(planJson).appends
+            .firstOrNull { it.table == TableType.PAYABLE }?.cells ?: return false
+        val amount = cells.getOrNull(4)?.toString()?.toDoubleOrNull()
+        val status = cells.getOrNull(6)?.toString().orEmpty()
+        return status.equals("Repaid", ignoreCase = true) || (amount != null && amount < expenseTotal - 0.01)
     }
 
     /** A debt as the sheet holds it now. */
@@ -944,30 +924,20 @@ class TransactionRepositoryImpl(
                 if (copy != null) {
                     if (req.deleteSheetRow) {
                         tDao.deleteById(copyId)
-                        baseDebitOwed.remove(copyId)
-                        baseDebitStatus.remove(copyId)
                     } else {
                         tDao.voidTransaction(copyId, "[Void] ${copy.merchant.removePrefix("[Void] ")}")
                         tDao.updateSyncState(copyId, SyncState.VOID.name, copy.sheetRowIndex)
-                        recordBaseDebit(copyId, 0.0, TransactionStatus.VOID.value)
                     }
                 }
             }
             if (req.deleteSheetRow) {
                 tDao.deleteById(id)
-                baseDebitOwed.remove(id)
-                baseDebitStatus.remove(id)
-                done.debtIds.forEach {
-                    pDao?.deleteByUuid(it)
-                    basePayableAmount.remove(it)
-                    basePayableStatus.remove(it)
-                }
+                done.debtIds.forEach { pDao?.deleteByUuid(it) }
             } else {
                 val current = tDao.getById(id)
                 if (current != null) {
                     tDao.voidTransaction(id, "[Void] ${current.merchant.removePrefix("[Void] ")}")
                     tDao.updateSyncState(id, SyncState.VOID.name, done.row ?: current.sheetRowIndex)
-                    recordBaseDebit(id, 0.0, TransactionStatus.VOID.value)
                 }
                 done.debtIds.forEach { debtId ->
                     val debt = pDao?.getByUuid(debtId)
@@ -979,7 +949,6 @@ class TransactionRepositoryImpl(
                                 whatFor = "[Void] ${debt.whatFor.removePrefix("[Void] ")}"
                             )
                         )
-                        recordBasePayable(debtId, 0.0, "Void")
                     }
                 }
             }
@@ -1506,131 +1475,6 @@ class TransactionRepositoryImpl(
         }
     }
 
-    val baseDebitOwed = ConcurrentHashMap<String, Double>()
-    val baseDebitStatus = ConcurrentHashMap<String, String>()
-    val basePayableAmount = ConcurrentHashMap<String, Double>()
-    val basePayableStatus = ConcurrentHashMap<String, String>()
-
-    suspend fun recordBaseDebit(uuid: String, owed: Double, status: String) {
-        baseDebitOwed[uuid] = owed
-        baseDebitStatus[uuid] = status
-    }
-
-    suspend fun getBaseDebit(uuid: String, fallbackOwed: Double, fallbackStatus: String): Pair<Double, String> {
-        val cachedOwed = baseDebitOwed[uuid]
-        val cachedStatus = baseDebitStatus[uuid]
-        return Pair(cachedOwed ?: fallbackOwed, cachedStatus ?: fallbackStatus)
-    }
-
-    suspend fun recordBasePayable(uuid: String, amount: Double, status: String) {
-        basePayableAmount[uuid] = amount
-        basePayableStatus[uuid] = status
-    }
-
-    suspend fun getBasePayable(uuid: String, fallbackAmount: Double, fallbackStatus: String): Pair<Double, String> {
-        val cachedAmt = basePayableAmount[uuid]
-        val cachedStatus = basePayableStatus[uuid]
-        return Pair(cachedAmt ?: fallbackAmount, cachedStatus ?: fallbackStatus)
-    }
-
-    suspend fun resetNettingPreviewsToBase() = withContext(ioDispatcher) {
-        val tDao = resolveTransactionDao()
-        val pDao = resolvePayableDao() ?: return@withContext
-        for ((uuid, baseOwed) in baseDebitOwed) {
-            val local = tDao.getById(uuid) ?: continue
-            val baseStatus = baseDebitStatus[uuid] ?: local.status
-            if (local.owedToMe != baseOwed || local.status != baseStatus) {
-                tDao.update(local.copy(owedToMe = baseOwed, status = baseStatus))
-            }
-        }
-        for ((uuid, baseAmt) in basePayableAmount) {
-            val local = pDao.getByUuid(uuid) ?: continue
-            val baseStatus = basePayableStatus[uuid] ?: local.repaymentStatus
-            if (local.amountIOwe != baseAmt || local.repaymentStatus != baseStatus) {
-                pDao.upsert(local.copy(amountIOwe = baseAmt, repaymentStatus = baseStatus))
-            }
-        }
-        baseDebitOwed.clear()
-        baseDebitStatus.clear()
-        basePayableAmount.clear()
-        basePayableStatus.clear()
-    }
-
-    suspend fun recalculateNettingPreviews() = withContext(ioDispatcher) {
-        resetNettingPreviewsToBase()
-
-        val tDao = resolveTransactionDao()
-        val pDao = resolvePayableDao() ?: return@withContext
-        val qDao = resolveSyncQueueDao()
-
-        // 2. Query all waiting OP_LOG_PAYABLE queue items in FIFO queue order
-        val allQueued = qDao.getAllQueueFlow().first()
-        val waitingItems = allQueued
-            .filter { item ->
-                item.operationType == SyncQueueEntity.OP_LOG_PAYABLE && (
-                    item.status != SyncQueueEntity.STATUS_FAILED ||
-                    item.lastErrorKind == SyncErrorKind.WAITING_ON_FAILED.name
-                )
-            }
-            .sortedWith(compareBy({ it.createdAt }, { it.id }))
-
-        if (waitingItems.isEmpty()) return@withContext
-
-        // 3. Apply waiting offsets on top of base values in queue order
-        for (item in waitingItems) {
-            val req = runCatching { AccountingRequestJsonAdapter.payableRequestFromJson(item.payloadJson) }.getOrNull() ?: continue
-
-            // Check if the entry's own rows are already on the sheet (written but reply lost)
-            val expenseTxn = req.transactionId?.let { tDao.getById(it) }
-            val payableEntity = pDao.getByUuid(req.requestId)
-            val isAlreadyOnSheet = (expenseTxn != null && expenseTxn.sheetRowIndex != null) ||
-                (payableEntity != null && payableEntity.sheetRowIndex != null)
-            if (isAlreadyOnSheet) {
-                // If entry's own rows are already on the sheet, do not subtract it again
-                continue
-            }
-
-            if (payableEntity != null && !basePayableAmount.containsKey(payableEntity.uuid)) {
-                recordBasePayable(payableEntity.uuid, payableEntity.amountIOwe, payableEntity.repaymentStatus)
-            }
-
-            // Offset only debts that delivery can really net (same workbook as the entry). Never touch a previous year or Carried Fwd row.
-            val entryYear = DateSerialUtils.fromDateSerial(DateSerialUtils.toDateSerial(req.timestamp)).year
-            val openDebits = runCatching { tDao.getOpenDebits() }.getOrDefault(emptyList())
-            val candidateDebits = openDebits
-                .filter { txn ->
-                    val txnYear = DateSerialUtils.fromDateSerial(txn.dateSerial ?: DateSerialUtils.toDateSerial(txn.timestamp)).year
-                    txnYear == entryYear &&
-                    !txn.merchant.startsWith("[Carried", ignoreCase = true) &&
-                    txn.status.equals("Pending", ignoreCase = true) &&
-                    txn.owedToMe > 0.001 &&
-                    AccountingUtils.tokens(txn.companions).any { AccountingUtils.eq(it, req.creditor) }
-                }
-                .sortedWith(compareBy({ it.dateSerial ?: 0 }, { it.timeSerial ?: 0.0 }))
-
-            var remaining = req.amount
-            for (debit in candidateDebits) {
-                if (remaining <= 0.001) break
-                val available = debit.owedToMe
-                if (available <= 0.001) continue
-                if (!baseDebitOwed.containsKey(debit.id)) {
-                    recordBaseDebit(debit.id, debit.owedToMe, debit.status)
-                }
-                val offset = minOf(remaining, available)
-                val newOwed = AccountingUtils.round2(available - offset)
-                val newStatus = if (newOwed <= 0.001) "Settled" else "Pending"
-                tDao.update(debit.copy(owedToMe = newOwed, status = newStatus))
-                remaining = AccountingUtils.round2(remaining - offset)
-            }
-
-            if (payableEntity != null) {
-                val newPayAmount = remaining
-                val newPayStatus = if (remaining <= 0.001) "Repaid" else "Pending"
-                pDao.upsert(payableEntity.copy(amountIOwe = newPayAmount, repaymentStatus = newPayStatus))
-            }
-        }
-    }
-
     override suspend fun logPayable(
         creditor: String,
         amount: Double,
@@ -1668,20 +1512,23 @@ class TransactionRepositoryImpl(
                 syncState = SyncState.PENDING.name,
                 sheetRowIndex = null
             )
+            resolveTransactionDao().insert(txnEntity)
 
+            val pDao = resolvePayableDao()
             val effectiveWhatFor = com.financeautomation.core.utils.PayableFormatUtils.buildEffectiveWhatFor(whatFor, effectiveCategory)
-
-            val payableEntity = PayableEntity(
-                uuid = reqId,
-                dateIncurredSerial = dateSerial,
-                timeSerial = timeSerial,
-                paidBy = creditor,
-                whatFor = effectiveWhatFor,
-                amountIOwe = amount,
-                dateRepaidSerial = null,
-                repaymentStatus = "Pending",
-                tabName = "",
-                sheetRowIndex = null
+            pDao?.upsert(
+                PayableEntity(
+                    uuid = reqId,
+                    dateIncurredSerial = dateSerial,
+                    timeSerial = timeSerial,
+                    paidBy = creditor,
+                    whatFor = effectiveWhatFor,
+                    amountIOwe = amount,
+                    dateRepaidSerial = null,
+                    repaymentStatus = "Pending",
+                    tabName = "",
+                    sheetRowIndex = null
+                )
             )
 
             val req = LogPayableRequest(
@@ -1696,22 +1543,9 @@ class TransactionRepositoryImpl(
             val queueItem = SyncQueueEntity(
                 transactionId = reqId,
                 operationType = SyncQueueEntity.OP_LOG_PAYABLE,
-                payloadJson = AccountingRequestJsonAdapter.payableRequestToJson(req),
-                planJson = null
+                payloadJson = AccountingRequestJsonAdapter.payableRequestToJson(req)
             )
-
-            recordBasePayable(reqId, amount, "Pending")
-
-            val tDao = resolveTransactionDao()
-            val pDao = resolvePayableDao()
-            val qDao = resolveSyncQueueDao()
-
-            runInDbTransaction {
-                tDao.insert(txnEntity)
-                pDao?.upsert(payableEntity)
-                qDao.insert(queueItem)
-            }
-            recalculateNettingPreviews()
+            resolveSyncQueueDao().insert(queueItem)
             requestSync()
             Result.Success(reqId)
         } catch (e: Exception) {
@@ -2048,8 +1882,7 @@ class TransactionRepositoryImpl(
                     it.transactionId == id && it.operationType == SyncQueueEntity.OP_INSERT && it.planJson == null
                 }
             val hasPendingFriendPaidInsert = existing.sheetRowIndex == null &&
-                queuedPayable != null && queuedPayable.planJson == null &&
-                !deliveryNetsDebt(queuedPayable, existing.totalAmount)
+                queuedPayable != null && queuedPayable.planJson == null
 
             val neverDelivered = hasPendingStandardInsert || hasPendingFriendPaidInsert
             if (neverDelivered) {
@@ -2062,25 +1895,18 @@ class TransactionRepositoryImpl(
                         if (linkedDebt != null) {
                             if (deleteSheetRow) {
                                 pDao?.deleteByUuid(linkedDebt.uuid)
-                                basePayableAmount.remove(linkedDebt.uuid)
-                                basePayableStatus.remove(linkedDebt.uuid)
                             } else {
                                 val voidWhat = if (linkedDebt.whatFor.startsWith("[Void] ")) linkedDebt.whatFor else "[Void] ${linkedDebt.whatFor}"
                                 pDao?.upsert(linkedDebt.copy(repaymentStatus = "Void", amountIOwe = 0.0, whatFor = voidWhat))
-                                recordBasePayable(linkedDebt.uuid, 0.0, "Void")
                             }
                         }
                     }
                     if (deleteSheetRow) {
                         tDao.deleteById(id)
-                        baseDebitOwed.remove(id)
-                        baseDebitStatus.remove(id)
                     } else {
                         tDao.voidTransaction(id, voidTitle)
-                        recordBaseDebit(id, 0.0, TransactionStatus.VOID.value)
                     }
                 }
-                recalculateNettingPreviews()
                 requestSync()
                 return Result.Success(Unit)
             }
@@ -2244,7 +2070,7 @@ class TransactionRepositoryImpl(
                 val pendingInsert = qDao.getAllPending().any {
                     it.transactionId == id && it.operationType == SyncQueueEntity.OP_INSERT && it.planJson == null
                 }
-                val pendingFriendPaid = queuedPayable != null && queuedPayable.planJson == null && !deliveryNetsDebt(queuedPayable, existing.totalAmount)
+                val pendingFriendPaid = queuedPayable != null && queuedPayable.planJson == null
 
                 if ((pendingInsert || pendingFriendPaid) && existing.sheetRowIndex == null) {
                     val voidTitle = if (existing.merchant.startsWith("[Void] ")) {
@@ -2257,18 +2083,12 @@ class TransactionRepositoryImpl(
                         if (queuedPayable != null) {
                             qDao.deleteByTransactionId(queuedPayable.transactionId)
                             resolvePayableDao()?.deleteByUuid(queuedPayable.transactionId)
-                            basePayableAmount.remove(queuedPayable.transactionId)
-                            basePayableStatus.remove(queuedPayable.transactionId)
                             if (linkedPayId != null) {
                                 resolvePayableDao()?.deleteByUuid(linkedPayId)
-                                basePayableAmount.remove(linkedPayId)
-                                basePayableStatus.remove(linkedPayId)
                             }
                         }
                         tDao.voidTransaction(id, voidTitle)
-                        recordBaseDebit(id, 0.0, TransactionStatus.VOID.value)
                     }
-                    recalculateNettingPreviews()
                     Result.Success(Unit)
                 } else {
                     voidTransactionLocked(id)
@@ -2354,15 +2174,6 @@ class TransactionRepositoryImpl(
         }
     }
 
-    override suspend fun retryQueueItem(queueItemId: Long): Result<Unit> = withContext(ioDispatcher) {
-        withSyncLock {
-            val qDao = resolveSyncQueueDao()
-            qDao.resetQueueItem(queueItemId)
-            recalculateNettingPreviews()
-            Result.Success(Unit)
-        }
-    }
-
     /**
      * A discarded friend paid entry would leave its expense waiting forever, counted but never sent, and its debt open.
      * Both are taken out here, like a discarded expense. A row that did reach the sheet comes back with the next read.
@@ -2373,7 +2184,6 @@ class TransactionRepositoryImpl(
         if (expense.sheetRowIndex != null) return
         discardLocalOnly(expenseId, voidIt = true)
         resolvePayableDao()?.deleteByUuid(item.transactionId)
-        recalculateNettingPreviews()
     }
 
     override suspend fun discardLocalOnly(id: String, voidIt: Boolean): Result<Unit> = withContext(ioDispatcher) {
@@ -2568,7 +2378,6 @@ class TransactionRepositoryImpl(
 
             syncQueueDao.recoverRetryableFailedItems()
             retryPendingVoidRestores()
-            recalculateNettingPreviews()
 
             val pendingItems = syncQueueDao.getPendingQueueFifo(maxRetries = MAX_SYNC_RETRIES)
             if (pendingItems.isEmpty()) {
@@ -2805,29 +2614,10 @@ class TransactionRepositoryImpl(
                                     status = if (outcome.fullyRepaid) "Repaid" else "Pending",
                                     dateRepaidSerial = if (outcome.fullyRepaid) outcome.dateSerial else null
                                 )
-                                recordBasePayable(payReq.requestId, outcome.netAmount, if (outcome.fullyRepaid) "Repaid" else "Pending")
                             }
                             // The sheet now holds the debt in this month, so later reads can keep it in step
                             resolvePayableDao()?.let { dao ->
                                 dao.getByUuid(payReq.requestId)?.let { dao.upsert(it.copy(tabName = opTabName)) }
-                            }
-                            val sentPlan = syncQueueDao.getById(item.id)?.planJson
-                                ?.let { runCatching { AccountingPlanJsonAdapter.fromJson(it) }.getOrNull() }
-                            val editedDebitUuids = mutableSetOf<String>()
-                            sentPlan?.edits?.forEach { edit ->
-                                if (!edit.uuid.isNullOrBlank()) {
-                                    editedDebitUuids.add(edit.uuid)
-                                } else {
-                                    resolveTransactionDao().getByTabAndSheetRowIndex(edit.tab, edit.row)?.id?.let {
-                                        editedDebitUuids.add(it)
-                                    }
-                                }
-                            }
-                            for (dId in editedDebitUuids) {
-                                val t = resolveTransactionDao().getById(dId)
-                                if (t != null) {
-                                    recordBaseDebit(t.id, t.owedToMe, t.status)
-                                }
                             }
                         }
                         if (item.operationType == SyncQueueEntity.OP_CARRY_FORWARD) {
@@ -3222,7 +3012,6 @@ class TransactionRepositoryImpl(
             }
 
             enqueueCatchUpCarries(deliveredMonths)
-            recalculateNettingPreviews()
             if (st.authExpired) {
                 Result.Error(com.financeautomation.data.remote.AuthExpiredException("Sign-in expired; the queue is paused until you reconnect"))
             } else if (st.transportFailure) {
@@ -3318,8 +3107,6 @@ class TransactionRepositoryImpl(
 
             val spreadsheetId = targetSpreadsheetId ?: reconcileSpreadsheetId()
                 ?: return@withContext Result.Success(ReconcileOutcome(0))
-
-            resetNettingPreviewsToBase()
 
             try {
                 resolveSubscriptionsSheetSyncCoordinator()?.syncSubscriptionsTab(spreadsheetId)
@@ -3525,7 +3312,6 @@ class TransactionRepositoryImpl(
                     }
                 }
             }
-            recalculateNettingPreviews()
 
             for (month in snapshot.monthTabs) {
                 for (sheetInflow in month.inflows) {
@@ -4113,8 +3899,8 @@ class TransactionRepositoryImpl(
     }
 
     private fun holdsDebtPlan(item: SyncQueueEntity): Boolean {
-        if (item.operationType == SyncQueueEntity.OP_LOG_PAYABLE) return true
         val savesPlans = item.operationType == SyncQueueEntity.OP_LOG_CREDIT ||
+            item.operationType == SyncQueueEntity.OP_LOG_PAYABLE ||
             item.operationType == SyncQueueEntity.OP_LOG_REPAYMENT ||
             item.operationType == SyncQueueEntity.OP_INSERT
         val planJson = item.planJson
@@ -4187,10 +3973,6 @@ class TransactionRepositoryImpl(
         val kind = SyncErrorKind.fromThrowable(err).name
         val detail = err?.message ?: fallbackDetail ?: err?.javaClass?.simpleName ?: "Permanent failure"
         resolveSyncQueueDao().setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, 999, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
-        if (item.operationType == SyncQueueEntity.OP_LOG_PAYABLE) {
-            resolveSyncQueueDao().updatePlanJson(item.id, null)
-            recalculateNettingPreviews()
-        }
     }
 
     private fun isRunWideFailure(err: Throwable): Boolean = when (err) {
@@ -4310,7 +4092,7 @@ class TransactionRepositoryImpl(
                 } else {
                     item.lastErrorDetail?.startsWith("Could not restore from sheet") == true
                 }
-            } catch (ignored: Exception) {
+            } catch (_: Exception) {
                 false
             }
         }
