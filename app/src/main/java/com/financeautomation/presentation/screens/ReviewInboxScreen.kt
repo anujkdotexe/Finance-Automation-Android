@@ -371,18 +371,7 @@ fun FailedQueueItemCard(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(FinanceTheme.spacing.s)
         ) {
-            val opTitle = when (item.operationType) {
-                SyncQueueEntity.OP_LOG_CREDIT -> stringResource(R.string.queue_op_friend_settlement)
-                SyncQueueEntity.OP_LOG_PAYABLE -> stringResource(R.string.queue_op_friend_payable)
-                SyncQueueEntity.OP_LOG_REPAYMENT -> stringResource(R.string.queue_op_repayment)
-                SyncQueueEntity.OP_CARRY_FORWARD -> stringResource(R.string.queue_op_monthly_rollover)
-                SyncQueueEntity.OP_YEAR_CLOSE -> stringResource(R.string.queue_op_year_end_close)
-                SyncQueueEntity.OP_INSERT -> stringResource(R.string.queue_op_expense_insert)
-                SyncQueueEntity.OP_UPDATE -> stringResource(R.string.queue_op_expense_update)
-                SyncQueueEntity.OP_VOID -> stringResource(R.string.queue_op_expense_void)
-                SyncQueueEntity.OP_VOID_INFLOW -> stringResource(R.string.queue_op_income_void)
-                else -> item.operationType
-            }
+            val opTitle = stringResource(queueOperationTitle(item.operationType))
             Text(
                 text = opTitle,
                 style = MaterialTheme.typography.titleSmall,
