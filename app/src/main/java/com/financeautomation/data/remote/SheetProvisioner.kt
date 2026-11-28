@@ -2939,7 +2939,13 @@ object SheetProvisioner {
         return requests
     }
 
-    fun buildSubscriptionsTitleRepairRequests(sheetId: Int): List<Map<String, Any?>> {
+    fun buildSubscriptionsTitleRepairRequests(
+        sheetId: Int,
+        currentRowCount: Int = 500,
+        currentColumnCount: Int = SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT
+    ): List<Map<String, Any?>> {
+        val targetRowCount = maxOf(currentRowCount, 500)
+        val targetColumnCount = maxOf(currentColumnCount, SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT)
         val bannerRange = mapOf(
             "sheetId" to sheetId,
             "startRowIndex" to 0,
@@ -2948,14 +2954,14 @@ object SheetProvisioner {
             "endColumnIndex" to 14
         )
         return listOf(
-            // Ensure grid has all columns including Calculated Next Due (Col P)
+            // Ensure grid has all columns including Calculated Next Due (Col P) without shrinking rows
             mapOf(
                 "updateSheetProperties" to mapOf(
                     "properties" to mapOf(
                         "sheetId" to sheetId,
                         "gridProperties" to mapOf(
-                            "rowCount" to 500,
-                            "columnCount" to SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT,
+                            "rowCount" to targetRowCount,
+                            "columnCount" to targetColumnCount,
                             "frozenRowCount" to 3
                         )
                     ),

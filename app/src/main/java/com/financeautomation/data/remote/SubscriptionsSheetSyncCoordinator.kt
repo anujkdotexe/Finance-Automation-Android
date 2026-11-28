@@ -275,15 +275,24 @@ open class SubscriptionsSheetSyncCoordinator(
             val todayEpochDay = LocalDate.now(clock).toEpochDay()
             val scheduleUseCase = com.financeautomation.domain.usecase.SubscriptionScheduleUseCase()
             val nextDueMap = activeSubs.associate { sub ->
-                val openCycles = subscriptionRepository.getCyclesInWindow(
+                val allCyclesInWindow = subscriptionRepository.getCyclesInWindow(
                     fromEpochDay = sub.anchorEpochDay,
                     toEpochDay = todayEpochDay + 365
-                ).filter { it.cycle.subscriptionId == sub.id && (it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.DUE || it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.NEEDS_REVIEW) }
+                ).filter { it.cycle.subscriptionId == sub.id }
+                val openCycles = allCyclesInWindow.filter {
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.DUE ||
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.NEEDS_REVIEW
+                }.map { it.cycle.dueEpochDay }
+                val resolvedCycles = allCyclesInWindow.filter {
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.PAID ||
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.SKIPPED
+                }.map { it.cycle.dueEpochDay }.toSet()
                 val nextDue = com.financeautomation.domain.usecase.SubscriptionNextDueCalculator.calculateNextDueEpochDay(
                     sub = sub,
-                    openCycleEpochDays = openCycles.map { it.cycle.dueEpochDay },
+                    openCycleEpochDays = openCycles,
                     todayEpochDay = todayEpochDay,
-                    scheduleUseCase = scheduleUseCase
+                    scheduleUseCase = scheduleUseCase,
+                    resolvedCycleEpochDays = resolvedCycles
                 )
                 sub.id to nextDue
             }
@@ -294,58 +303,6 @@ open class SubscriptionsSheetSyncCoordinator(
                 }
             }
             res
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.Error(e)
-        }
-    }
-
-    /**
-     * Updates the Calculated Next Due cell (Col P) for [subscriptionId] (or all subscriptions if null).
-     */
-    open suspend fun updateCalculatedNextDue(spreadsheetId: String, subscriptionId: String? = null): Result<Unit> = withContext(ioDispatcher) {
-        try {
-            if (subscriptionId == null) {
-                return@withContext mirrorToSheet(spreadsheetId)
-            }
-            val sub = subscriptionRepository.getSubscription(subscriptionId)
-            val todayEpochDay = LocalDate.now(clock).toEpochDay()
-            val scheduleUseCase = com.financeautomation.domain.usecase.SubscriptionScheduleUseCase()
-            val nextDue = if (sub != null && sub.active && !sub.deleted) {
-                val openCycles = subscriptionRepository.getCyclesInWindow(
-                    fromEpochDay = sub.anchorEpochDay,
-                    toEpochDay = todayEpochDay + 365
-                ).filter { it.cycle.subscriptionId == sub.id && (it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.DUE || it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.NEEDS_REVIEW) }
-                com.financeautomation.domain.usecase.SubscriptionNextDueCalculator.calculateNextDueEpochDay(
-                    sub = sub,
-                    openCycleEpochDays = openCycles.map { it.cycle.dueEpochDay },
-                    todayEpochDay = todayEpochDay,
-                    scheduleUseCase = scheduleUseCase
-                )
-            } else {
-                null
-            }
-            val readRes = googleSheetsClient.readSubscriptionsTab(spreadsheetId)
-            if (readRes is Result.Success) {
-                val row = readRes.data.firstOrNull { it.id == subscriptionId }
-                if (row != null) {
-                    val dateVal: Any = nextDue?.let {
-                        try {
-                            com.financeautomation.core.utils.DateSerialUtils.toDateSerial(LocalDate.ofEpochDay(it))
-                        } catch (_: Exception) {
-                            ""
-                        }
-                    } ?: ""
-                    googleSheetsClient.updateCell(
-                        spreadsheetId = spreadsheetId,
-                        tabName = SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME,
-                        cellCoordinate = "${SheetSchemaConstants.COL_LETTER_SUB_CALCULATED_NEXT_DUE}${row.rowNumber}",
-                        value = dateVal
-                    )
-                }
-            }
-            Result.Success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

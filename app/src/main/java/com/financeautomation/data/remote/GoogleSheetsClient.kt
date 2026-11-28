@@ -1883,7 +1883,16 @@ open class GoogleSheetsClient(
         if (tabsMap.containsKey(SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME)) {
             val existingSheetId = tabsMap[SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME]
             if (existingSheetId != null && !verifiedTitleRepairTabs.contains(key)) {
-                val repairReqs = SheetProvisioner.buildSubscriptionsTitleRepairRequests(existingSheetId)
+                val detailedRes = getSheetTabsDetailed(spreadsheetId)
+                val detailed = (detailedRes as? Result.Success)?.data
+                val subInfo = detailed?.get(SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME)
+                val curRows = subInfo?.rowCount ?: 500
+                val curCols = subInfo?.columnCount ?: SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT
+                val repairReqs = SheetProvisioner.buildSubscriptionsTitleRepairRequests(
+                    sheetId = existingSheetId,
+                    currentRowCount = curRows,
+                    currentColumnCount = curCols
+                )
                 val repairRes = executeBatchUpdate(spreadsheetId, repairReqs)
                 if (repairRes is Result.Success) {
                     verifiedTitleRepairTabs.add(key)

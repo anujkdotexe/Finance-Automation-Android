@@ -33,7 +33,8 @@ class ConfigSyncCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val subscriptionsSheetSyncCoordinatorProvider: (() -> SubscriptionsSheetSyncCoordinator)? = null,
     private val tripsSheetSyncCoordinatorProvider: (() -> TripsSheetSyncCoordinator)? = null,
-    private val preferencesRepository: PreferencesRepository? = null
+    private val preferencesRepository: PreferencesRepository? = null,
+    private val defaultDebounceMs: Long = 3000L
 ) {
     constructor(
         syncConfigUseCase: SyncConfigUseCase,
@@ -43,7 +44,8 @@ class ConfigSyncCoordinator(
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         subscriptionsSheetSyncCoordinatorProvider: (() -> SubscriptionsSheetSyncCoordinator)? = null,
         tripsSheetSyncCoordinatorProvider: (() -> TripsSheetSyncCoordinator)? = null,
-        preferencesRepository: PreferencesRepository? = null
+        preferencesRepository: PreferencesRepository? = null,
+        defaultDebounceMs: Long = 3000L
     ) : this(
         syncConfigUseCase = syncConfigUseCase,
         syncQueueDao = syncQueueDao,
@@ -53,7 +55,8 @@ class ConfigSyncCoordinator(
         ioDispatcher = ioDispatcher,
         subscriptionsSheetSyncCoordinatorProvider = subscriptionsSheetSyncCoordinatorProvider,
         tripsSheetSyncCoordinatorProvider = tripsSheetSyncCoordinatorProvider,
-        preferencesRepository = preferencesRepository
+        preferencesRepository = preferencesRepository,
+        defaultDebounceMs = defaultDebounceMs
     )
 
     private suspend fun resolveSyncQueueDao(): SyncQueueDao =
@@ -69,12 +72,12 @@ class ConfigSyncCoordinator(
      * cancel the earlier pending timer. When the timer fires, one durable OP_CONFIG_PUSH
      * item is enqueued into sync_queue (coalesced) and queue processing is triggered.
      */
-    fun schedulePush(debounceMs: Long = 3000L) {
+    fun schedulePush(debounceMs: Long = defaultDebounceMs) {
         synchronized(this) {
             pendingPushJob?.cancel()
             pendingPushJob = applicationScope.launch(ioDispatcher) {
                 try {
-                    delay(debounceMs)
+                    if (debounceMs > 0) delay(debounceMs)
                     enqueueDurablePush()
                     onTriggerQueueSync?.invoke()
                 } catch (e: CancellationException) {

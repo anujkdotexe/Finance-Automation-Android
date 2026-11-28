@@ -159,11 +159,16 @@ class SubscriptionRepositoryImpl(
                 remindCount = 0,
                 updatedAt = clock()
             )
-            cycleDaoProvider().insertIgnore(entity) != -1L
+            val created = cycleDaoProvider().insertIgnore(entity) != -1L
+            if (created) {
+                configSyncCoordinatorProvider?.invoke()?.schedulePush()
+            }
+            created
         }
 
     override suspend fun updateCycle(cycle: SubscriptionCycle): Unit = withContext(ioDispatcher) {
         cycleDaoProvider().update(SubscriptionCycleEntity.fromDomain(cycle))
+        configSyncCoordinatorProvider?.invoke()?.schedulePush()
     }
 
     override suspend fun setCycleState(cycleId: String, state: SubscriptionCycleState, remindCount: Int?): Unit =
@@ -171,6 +176,7 @@ class SubscriptionRepositoryImpl(
             val dao = cycleDaoProvider()
             val existing = dao.getById(cycleId) ?: return@withContext
             dao.setState(cycleId, state.name, remindCount ?: existing.remindCount, clock())
+            configSyncCoordinatorProvider?.invoke()?.schedulePush()
         }
 
     override suspend fun markCyclePaidForSubscription(
@@ -183,11 +189,13 @@ class SubscriptionRepositoryImpl(
             .minByOrNull { abs(it.dueEpochDay - nowEpochDay) }
             ?: return@withContext false
         dao.markPaid(target.id, transactionId, clock())
+        configSyncCoordinatorProvider?.invoke()?.schedulePush()
         true
     }
 
     override suspend fun markCyclePaid(cycleId: String, transactionId: String): Unit = withContext(ioDispatcher) {
         cycleDaoProvider().markPaid(cycleId, transactionId, clock())
+        configSyncCoordinatorProvider?.invoke()?.schedulePush()
     }
 
     override suspend fun skipPausedCycles(
@@ -200,6 +208,7 @@ class SubscriptionRepositoryImpl(
         val dueDays = schedule.dueDates(sub.copy(active = true), fromEpochDay, toEpochDay, todayEpochDay = toEpochDay + 1)
         val dao = cycleDaoProvider()
         val now = clock()
+        var changed = false
         for (day in dueDays) {
             val entity = SubscriptionCycleEntity(
                 id = "cyc_${UUID.randomUUID().toString().replace("-", "").take(16)}",
@@ -211,12 +220,18 @@ class SubscriptionRepositoryImpl(
                 updatedAt = now
             )
             val rowId = dao.insertIgnore(entity)
-            if (rowId == -1L) {
+            if (rowId != -1L) {
+                changed = true
+            } else {
                 val existing = dao.getOpenForSubscription(subscriptionId).firstOrNull { it.dueEpochDay == day }
                 if (existing != null && existing.state == SubscriptionCycleState.DUE.name) {
                     dao.setState(existing.id, SubscriptionCycleState.SKIPPED.name, existing.remindCount, now)
+                    changed = true
                 }
             }
+        }
+        if (changed) {
+            configSyncCoordinatorProvider?.invoke()?.schedulePush()
         }
     }
 }
