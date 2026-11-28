@@ -33,6 +33,7 @@ class OverlayActionDispatcher(
         settler: String,
         reason: String,
         explicitRefs: List<String>,
+        receivedAt: Long? = null,
         onResult: ((Boolean) -> Unit)? = null
     ) {
         if (!isSubmitting.compareAndSet(false, true)) return
@@ -44,7 +45,8 @@ class OverlayActionDispatcher(
                     explicitRefs = explicitRefs,
                     account = account,
                     inflowType = inflowType,
-                    reason = reason
+                    reason = reason,
+                    timestamp = receivedAt ?: System.currentTimeMillis()
                 )
                 mainScope.launch {
                     when (res) {

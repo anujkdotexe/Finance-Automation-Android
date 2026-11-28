@@ -244,58 +244,42 @@ fun ReviewCaptureCard(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(FinanceTheme.spacing.m)
         ) {
-            val stateLabel = when (capture.state) {
-                PendingCaptureEntity.STATE_DISMISSED -> stringResource(R.string.capture_state_dismissed)
-                PendingCaptureEntity.STATE_WAITING -> stringResource(R.string.capture_state_waiting)
-                PendingCaptureEntity.STATE_SHOWN -> stringResource(R.string.capture_state_shown)
-                else -> stringResource(R.string.capture_state_needs_review)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(FinanceTheme.spacing.xs)
+            Column(verticalArrangement = Arrangement.spacedBy(FinanceTheme.spacing.xs)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
                     Text(
                         text = capture.payee.ifBlank { "Notification capture" },
                         style = FinanceTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(FinanceTheme.spacing.xs)
-                    ) {
-                        AppChip(
-                            text = capture.inferredAccount ?: CategoryConstants.ACCOUNT_OTHER,
-                            selected = false,
-                            onClick = {}
-                        )
-                        AppChip(
-                            text = stateLabel,
-                            selected = false,
-                            onClick = {}
-                        )
+                    capture.amount?.let { amt ->
                         Text(
-                            text = formatTransactionTime(capture.timestamp),
-                            style = FinanceTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = formatRupeesAuto(amt),
+                            style = FinanceTheme.typography.amountMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(start = FinanceTheme.spacing.m)
                         )
                     }
                 }
-                capture.amount?.let { amt ->
-                    Text(
-                        text = formatRupeesAuto(amt),
-                        style = FinanceTheme.typography.amountMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(start = FinanceTheme.spacing.m)
-                    )
-                }
+                val isCredit = capture.kind.equals(PendingCaptureEntity.KIND_CREDIT, ignoreCase = true)
+                val facts = listOfNotNull(
+                    stringResource(if (isCredit) R.string.capture_kind_received else R.string.capture_kind_payment),
+                    capture.inferredAccount?.takeIf {
+                        it.isNotBlank() && !it.equals(CategoryConstants.ACCOUNT_OTHER, ignoreCase = true)
+                    },
+                    formatTransactionTime(capture.timestamp)
+                )
+                Text(
+                    text = facts.joinToString(stringResource(R.string.capture_fact_separator)),
+                    style = FinanceTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             ButtonPair(

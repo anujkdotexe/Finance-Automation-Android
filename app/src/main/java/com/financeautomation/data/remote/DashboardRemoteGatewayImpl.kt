@@ -41,6 +41,9 @@ class DashboardRemoteGatewayImpl(
 
             val resolvedYear = DashboardFormulaBuilder.extractWorkbookYear(sheetProperties.keys)
 
+            val columnsReady = ensureSubscriptionColumns(spreadsheetId, sheetProperties)
+            if (columnsReady is Result.Error) return@withContext columnsReady
+
             // Read existing Insights table rows (U65:U) to clear old rows without touching unowned rows.
             // Find the app's own refunds row label in column U and clear no further than the old position of that row.
             // If it is not found, clear only the current extent. Never use the last non empty cell as the limit.
@@ -71,6 +74,31 @@ class DashboardRemoteGatewayImpl(
         } catch (e: Exception) {
             Result.Error(e)
         }
+    }
+
+    /**
+     * The Dashboard reads the last Subscriptions column. A formula written while that column does not exist yet is
+     * moved one column along by Google when the tab grows, so the tab has to grow first.
+     */
+    private suspend fun ensureSubscriptionColumns(
+        spreadsheetId: String,
+        sheetProperties: Map<String, Int>
+    ): Result<Unit> {
+        if (SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME !in sheetProperties) return Result.Success(Unit)
+        if (!subscriptionTabIsNarrow(spreadsheetId)) return Result.Success(Unit)
+        val ensured = googleSheetsClient.ensureSubscriptionsTabExists(spreadsheetId)
+        if (ensured is Result.Error) return Result.Error(ensured.exception)
+        return if (subscriptionTabIsNarrow(spreadsheetId)) {
+            Result.Error(IllegalStateException("The Subscriptions tab could not be widened yet"))
+        } else {
+            Result.Success(Unit)
+        }
+    }
+
+    private suspend fun subscriptionTabIsNarrow(spreadsheetId: String): Boolean {
+        val tabs = googleSheetsClient.getSheetTabsDetailed(spreadsheetId) as? Result.Success ?: return false
+        val columns = tabs.data[SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME]?.columnCount ?: return false
+        return columns < SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT
     }
 
     /**
