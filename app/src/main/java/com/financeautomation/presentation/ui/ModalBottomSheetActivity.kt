@@ -158,11 +158,15 @@ class ModalBottomSheetActivity : ComponentActivity() {
                     }
                 }
 
+                var incomePrefill by remember {
+                    mutableStateOf<com.financeautomation.presentation.flows.IncomePrefill?>(null)
+                }
                 val isCreditCapture by produceState(initialValue = false) {
                     val cid = intent.getStringExtra(EXTRA_CAPTURE_ID)
                     if (!cid.isNullOrBlank()) {
                         val db = withContext(Dispatchers.IO) { app.appContainer.awaitDatabase() }
                         val cap = withContext(Dispatchers.IO) { db.pendingCaptureDao().getById(cid) }
+                        incomePrefill = com.financeautomation.presentation.flows.IncomePrefill.from(cap)
                         value = cap?.kind.equals(com.financeautomation.data.local.entity.PendingCaptureEntity.KIND_CREDIT, ignoreCase = true)
                     }
                 }
@@ -198,6 +202,7 @@ class ModalBottomSheetActivity : ComponentActivity() {
                         tripSummary = tripSummary,
                         openDebts = openDebts,
                         preselectedFriend = preselectedFriend,
+                        incomePrefill = incomePrefill,
                         onPersonChanged = { person ->
                             lifecycleScope.launch(Dispatchers.IO) {
                                 val useCase = app.appContainer.getOpenDebtsForPersonUseCase
@@ -220,6 +225,8 @@ class ModalBottomSheetActivity : ComponentActivity() {
                         onConfirmIncome = { amount, account, inflowType, settler, reason, explicitRefs ->
                             if (!isSubmitting.compareAndSet(false, true)) return@OverlayContentHost
                             val captureId = intent.getStringExtra(EXTRA_CAPTURE_ID)
+                            // Money from a capture is dated when it arrived, not when it was confirmed
+                            val receivedAt = incomePrefill?.takeIf { it.captureId == captureId }?.timestamp
                             lifecycleScope.launch(Dispatchers.IO) {
                                 try {
                                     val res = app.appContainer.transactionRepository.logCredit(
@@ -228,7 +235,8 @@ class ModalBottomSheetActivity : ComponentActivity() {
                                         explicitRefs = explicitRefs,
                                         account = account,
                                         inflowType = inflowType,
-                                        reason = reason
+                                        reason = reason,
+                                        timestamp = receivedAt ?: System.currentTimeMillis()
                                     )
                                     withContext(Dispatchers.Main) {
                                         when (res) {
