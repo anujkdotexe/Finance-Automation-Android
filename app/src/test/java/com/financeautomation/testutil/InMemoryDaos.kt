@@ -199,7 +199,7 @@ class InMemoryQueueDao : SyncQueueDao {
         queue[id]?.let { queue[id] = it.copy(status = status, retryCount = it.retryCount + retryIncrement, lastErrorKind = kind, lastErrorDetail = detail) }
     }
     override suspend fun resetQueueItem(id: Long) {
-        queue[id]?.let { queue[id] = it.copy(status = SyncQueueEntity.STATUS_PENDING, retryCount = 0, lastErrorKind = null, lastErrorDetail = null) }
+        queue[id]?.let { queue[id] = it.copy(status = SyncQueueEntity.STATUS_PENDING, retryCount = 0, lastErrorKind = null, lastErrorDetail = null, planJson = null) }
     }
     override suspend fun recoverRetryableFailedItems(): Int {
         var count = 0

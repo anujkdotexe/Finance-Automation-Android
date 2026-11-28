@@ -124,6 +124,12 @@ interface TransactionRepository {
         Result.Error(UnsupportedOperationException("discardQueueItem is not supported"))
 
     /**
+     * Resets a failed or pending queue item to PENDING with 0 retries and re-evaluates netting previews.
+     */
+    suspend fun retryQueueItem(queueItemId: Long): Result<Unit> =
+        Result.Error(UnsupportedOperationException("retryQueueItem is not supported"))
+
+    /**
      * Same as [syncPendingTransactions]; [userInitiated] marks a tap on Sync now or pull to refresh, which may bypass
      * the minimum interval between full ledger reads (at most once a minute).
      */
