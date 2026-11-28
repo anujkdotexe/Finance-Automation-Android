@@ -239,21 +239,21 @@ object DashboardFormulaBuilder {
 
     /**
      * Builds the formula for Next Due Subscription on the Dashboard.
-     * If an active subscription is overdue (due date < TODAY() and unpaid), shows the oldest overdue
-     * one clearly marked overdue. Otherwise, shows the soonest upcoming one (due date >= TODAY()).
-     * Paused and deleted subscriptions never show. Falls back to "None upcoming".
+     * Reads Column P (Calculated Next Due) and Column F (Active) from the Subscriptions tab.
+     * Takes the earliest calculated next due date among active subscriptions.
+     * If before TODAY(), marks it Overdue: 'Name (dd mmm - Overdue)'.
+     * Otherwise: 'Name (dd mmm)'.
+     * Falls back to 'None upcoming' if none are upcoming or active.
      */
     fun buildNextDueSubscriptionFormula(): String {
         val tab = SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME
         val nameCol = SheetSchemaConstants.COL_LETTER_SUB_NAME
-        val dateCol = SheetSchemaConstants.COL_LETTER_SUB_DUE_DATE
         val activeCol = SheetSchemaConstants.COL_LETTER_SUB_ACTIVE
-        val lastPaidCol = SheetSchemaConstants.COL_LETTER_SUB_LAST_PAID_DATE
-        val overdueFilter = "FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${dateCol}4:$dateCol}, '$tab'!${activeCol}4:$activeCol=TRUE, '$tab'!${dateCol}4:$dateCol<TODAY(), ('$tab'!${lastPaidCol}4:$lastPaidCol<'$tab'!${dateCol}4:$dateCol) + ISBLANK('$tab'!${lastPaidCol}4:$lastPaidCol))"
-        val overdueSort = "SORT($overdueFilter, 2, TRUE)"
-        val upcomingFilter = "FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${dateCol}4:$dateCol}, '$tab'!${activeCol}4:$activeCol=TRUE, '$tab'!${dateCol}4:$dateCol>=TODAY())"
-        val upcomingSort = "SORT($upcomingFilter, 2, TRUE)"
-        return """=IFERROR(INDEX($overdueSort, 1, 1) & " (" & TEXT(INDEX($overdueSort, 1, 2), "dd mmm") & " - Overdue)", IFERROR(INDEX($upcomingSort, 1, 1) & " (" & TEXT(INDEX($upcomingSort, 1, 2), "dd mmm") & ")", "None upcoming"))"""
+        val nextDueCol = SheetSchemaConstants.COL_LETTER_SUB_CALCULATED_NEXT_DUE
+        val sorted = "SORT(FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${nextDueCol}4:$nextDueCol}, '$tab'!${activeCol}4:$activeCol=TRUE, ISNUMBER('$tab'!${nextDueCol}4:$nextDueCol)), 2, TRUE)"
+        val earliestName = "INDEX($sorted, 1, 1)"
+        val earliestDate = "INDEX($sorted, 1, 2)"
+        return """=IFERROR(IF($earliestDate < TODAY(), $earliestName & " (" & TEXT($earliestDate, "dd mmm") & " - Overdue)", $earliestName & " (" & TEXT($earliestDate, "dd mmm") & ")"), "None upcoming")"""
     }
 
     /**

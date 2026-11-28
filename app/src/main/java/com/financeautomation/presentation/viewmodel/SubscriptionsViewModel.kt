@@ -75,32 +75,39 @@ class SubscriptionsViewModel(
                     it.cycle.subscriptionId in activeIds && it.subscription.active && !it.subscription.deleted
                 }
 
-                // Check for overdue cycles (dueEpochDay < today)
-                val overdueCycles = activeOpenCycles.filter { it.cycle.dueEpochDay < today }
-                val oldestOverdue = overdueCycles.minByOrNull { it.cycle.dueEpochDay }
-
                 val nextDueByDay = active.associate { sub ->
-                    val subOverdue = overdueCycles.filter { it.cycle.subscriptionId == sub.id }
-                        .minByOrNull { it.cycle.dueEpochDay }?.cycle?.dueEpochDay
-                    val subUpcoming = activeOpenCycles.filter { it.cycle.subscriptionId == sub.id && it.cycle.dueEpochDay >= today }
-                        .minByOrNull { it.cycle.dueEpochDay }?.cycle?.dueEpochDay
-                    val scheduled = schedule.nextDue(sub, today)
-                    val targetDay = subOverdue ?: subUpcoming ?: scheduled
+                    val subCycleDays = activeOpenCycles
+                        .filter { it.cycle.subscriptionId == sub.id }
+                        .map { it.cycle.dueEpochDay }
+                    val targetDay = com.financeautomation.domain.usecase.SubscriptionNextDueCalculator.calculateNextDueEpochDay(
+                        sub = sub,
+                        openCycleEpochDays = subCycleDays,
+                        todayEpochDay = today,
+                        scheduleUseCase = schedule
+                    )
                     sub.id to targetDay
                 }.filterValues { it != null }.mapValues { it.value!! }
 
-                val (nextDueSub, nextDueDay, isOverdue) = if (oldestOverdue != null) {
-                    Triple(oldestOverdue.subscription, oldestOverdue.cycle.dueEpochDay, true)
-                } else {
-                    val upcoming = active.mapNotNull { sub ->
-                        val day = nextDueByDay[sub.id]
-                        if (day != null && day >= today) sub to day else null
-                    }.minByOrNull { it.second }
-                    if (upcoming != null) {
-                        Triple(upcoming.first, upcoming.second, false)
-                    } else {
-                        Triple(null, null, false)
+                val overdueCandidates = active.mapNotNull { sub ->
+                    val day = nextDueByDay[sub.id]
+                    if (day != null && day < today) sub to day else null
+                }.sortedBy { it.second }
+
+                val upcomingCandidates = active.mapNotNull { sub ->
+                    val day = nextDueByDay[sub.id]
+                    if (day != null && day >= today) sub to day else null
+                }.sortedBy { it.second }
+
+                val (nextDueSub, nextDueDay, isOverdue) = when {
+                    overdueCandidates.isNotEmpty() -> {
+                        val oldest = overdueCandidates.first()
+                        Triple(oldest.first, oldest.second, true)
                     }
+                    upcomingCandidates.isNotEmpty() -> {
+                        val soonest = upcomingCandidates.first()
+                        Triple(soonest.first, soonest.second, false)
+                    }
+                    else -> Triple(null, null, false)
                 }
 
                 // Calculate total monthly burn
