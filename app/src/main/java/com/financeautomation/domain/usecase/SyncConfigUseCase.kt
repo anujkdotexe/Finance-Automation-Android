@@ -228,7 +228,6 @@ open class SyncConfigUseCase(
             }
 
             val deviceId = preferencesRepository.getOrCreateDeviceId()
-            configRepository.clearLocalOnlyRows(spreadsheetId)
             val dirty = localGateway.getDirtySnapshot()
             if (dirty.isEmpty) {
                 return@safeCall
