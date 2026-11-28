@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -328,7 +329,7 @@ class VoidOlderBuildRecoveryTest {
     }
 
     @Test
-    fun olderBuildVoid_finalFailure_restoreReadFails_reasonVisible_andRetriesRestoreOnNextSyncWithoutResendingVoid() = runBlocking {
+    fun olderBuildVoid_finalFailure_restoreReadFails_reasonVisible_andRetriesRestoreOnNextSyncWithoutResendingVoid() = runBlocking<Unit> {
         val txnId = "legacy_final_fail_txn"
 
         // On sheet: live transaction
@@ -398,10 +399,157 @@ class VoidOlderBuildRecoveryTest {
         // 4. Verify: refused void was NOT resent to the sheet!
         assertEquals("Permanently refused void must not be resent to the sheet", 0, retryCalls.count { it.method == "POST" && it.url.contains("values") })
 
-        // 5. Restore succeeded on retry: phone now matches the sheet and queue item is deleted!
+        // 5. Restore succeeded on retry: phone now matches the sheet and queue item stays FAILED with original reason!
         val restoredTxn = tDao.getById(txnId)
         assertEquals("Pharmacy", restoredTxn?.merchant)
         assertEquals("Personal", restoredTxn?.status)
-        assertEquals("Item must be removed from queue once restore succeeds", null, qDao.getById(56L))
+        val itemAfterRestore = qDao.getById(56L)
+        assertNotNull("Item must stay in queue as FAILED after restore succeeds", itemAfterRestore)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, itemAfterRestore?.status)
+        assertEquals(999, itemAfterRestore?.retryCount)
+        assertTrue("Item must keep its original failure reason", itemAfterRestore?.lastErrorDetail?.contains("Simulated 400 write error") == true)
+        assertFalse("Restore pending message must be cleared", itemAfterRestore?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+    }
+
+    @Test
+    fun refusedVoid_restoreFailsThenSucceeds_itemStaysFailedWithOriginalReason() = runBlocking {
+        val txnId = "refused_restore_retry_txn"
+
+        // Sheet has live entry
+        setCell(currentTab, 4, "D", "Electronics")
+        setCell(currentTab, 4, "G", 1200.0)
+        setCell(currentTab, 4, "I", 1200.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        // Room has locally voided entry
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "HDFC", merchant = "[Void] Electronics", tripTag = "", category = "Shopping",
+            totalAmount = 1200.0, companions = "Personal", myShare = 1200.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+
+        var voidWriteFailed = false
+        fakeSheet.onRequest = { method, url ->
+            if (method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/"))) {
+                voidWriteFailed = true
+                400 to """{"error":{"code":400,"message":"Sheet refused: transaction locked"}}"""
+            } else if (voidWriteFailed && method == "GET" && url.contains("values")) {
+                500 to """{"error":{"code":500,"message":"Temporary 500 reading values for restore"}}"""
+            } else null
+        }
+
+        val req = VoidExpenseRequest(id = txnId, deleteSheetRow = false, linkedPayableId = null, prior = null)
+        qDao.insert(SyncQueueEntity(
+            id = 70L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req)
+        ))
+
+        // First sync: void refused (400), restore read fails (500)
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val item1 = qDao.getById(70L)
+        assertNotNull(item1)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item1?.status)
+        assertEquals(999, item1?.retryCount)
+        assertTrue("Detail mentions restore failure: ${item1?.lastErrorDetail}", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertTrue("Detail preserves original refusal reason: ${item1?.lastErrorDetail}", item1?.lastErrorDetail?.contains("Sheet refused: transaction locked") == true)
+
+        // Second sync: restore succeeds
+        fakeSheet.onRequest = null
+        val preSync2Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val sync2Calls = fakeSheet.calls.drop(preSync2Calls)
+        assertEquals("No void write sent on automatic sync", 0, sync2Calls.count { it.method == "POST" && it.url.contains("values") })
+
+        val item2 = qDao.getById(70L)
+        assertNotNull("Item must stay FAILED after restore succeeds", item2)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item2?.status)
+        assertEquals(999, item2?.retryCount)
+        assertTrue("Original refusal reason preserved: ${item2?.lastErrorDetail}", item2?.lastErrorDetail?.contains("Sheet refused: transaction locked") == true)
+        assertFalse("Restore pending cleared: ${item2?.lastErrorDetail}", item2?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+
+        val restoredTxn = tDao.getById(txnId)
+        assertEquals("Phone matches sheet", "Electronics", restoredTxn?.merchant)
+        assertEquals("Phone matches sheet", "Personal", restoredTxn?.status)
+
+        // Third sync: verify NO restore reads made
+        val preSync3Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+        val sync3Calls = fakeSheet.calls.drop(preSync3Calls)
+        val restoreReads = sync3Calls.filter { it.method == "GET" && it.url.contains("/values/") && it.url.contains("4") }
+        assertEquals("Third sync makes no restore reads", 0, restoreReads.size)
+    }
+
+    @Test
+    fun voidReachingMaxSyncRetriesHttp500_restoreFailsThenSucceeds_itemStays() = runBlocking {
+        val txnId = "max_retries_500_txn"
+
+        // Sheet has live entry
+        setCell(currentTab, 5, "D", "Books")
+        setCell(currentTab, 5, "G", 350.0)
+        setCell(currentTab, 5, "I", 350.0)
+        setCell(currentTab, 5, "J", 0.0)
+        setCell(currentTab, 5, "K", "Personal")
+        setCell(currentTab, 5, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        // Room has locally voided entry
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "SBI", merchant = "[Void] Books", tripTag = "", category = "Education",
+            totalAmount = 350.0, companions = "Personal", myShare = 350.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 5
+        ))
+
+        var writeFailed = false
+        fakeSheet.onRequest = { method, url ->
+            if (method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/"))) {
+                writeFailed = true
+                500 to """{"error":{"code":500,"message":"Internal Server Error on void write"}}"""
+            } else if (writeFailed && method == "GET" && url.contains("values")) {
+                500 to """{"error":{"code":500,"message":"Internal Server Error on restore read"}}"""
+            } else null
+        }
+
+        val req = VoidExpenseRequest(id = txnId, deleteSheetRow = false, linkedPayableId = null, prior = null)
+        qDao.insert(SyncQueueEntity(
+            id = 71L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req),
+            status = SyncQueueEntity.STATUS_PENDING,
+            retryCount = 7 // one retry below MAX_SYNC_RETRIES (8)
+        ))
+
+        // First sync: write fails with 500, retryCount reaches 8 (MAX_SYNC_RETRIES) -> marks STATUS_FAILED!
+        // Then restore read fails with 500.
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val item1 = qDao.getById(71L)
+        assertNotNull(item1)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item1?.status)
+        assertEquals(8, item1?.retryCount)
+        assertTrue("Detail mentions restore failure", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertTrue("Detail preserves original 500 error", item1?.lastErrorDetail?.contains("Internal Server Error on void write") == true)
+
+        // Second sync: fix faults, restore succeeds
+        fakeSheet.onRequest = null
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val item2 = qDao.getById(71L)
+        assertNotNull("Item must stay in queue when restore succeeds", item2)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item2?.status)
+        assertEquals(8, item2?.retryCount)
+        assertTrue("Preserves original 500 error message", item2?.lastErrorDetail?.contains("Internal Server Error on void write") == true)
+        assertFalse("Restore pending cleared", item2?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+
+        val restoredTxn = tDao.getById(txnId)
+        assertEquals("Books", restoredTxn?.merchant)
+        assertEquals("Personal", restoredTxn?.status)
     }
 }
