@@ -90,6 +90,7 @@ class SubscriptionsAndTripsProductionSyncTest {
         override suspend fun countPendingOperations(opType: String): Int =
             queue.values.count { it.operationType == opType && it.status == SyncQueueEntity.STATUS_PENDING }
         override suspend fun updatePlanJson(id: Long, planJson: String?) {}
+        override suspend fun updatePayloadJson(id: Long, payloadJson: String) {}
         override suspend fun updateTransactionId(oldTransactionId: String, newTransactionId: String) {}
         override suspend fun updatePayloadJsonId(oldId: String, newId: String) {}
         override suspend fun updatePlanJsonId(oldId: String, newId: String) {}

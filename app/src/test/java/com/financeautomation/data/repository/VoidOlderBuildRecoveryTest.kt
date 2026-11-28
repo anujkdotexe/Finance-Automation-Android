@@ -379,8 +379,11 @@ class VoidOlderBuildRecoveryTest {
         assertNotNull("Queue item must remain in syncQueueDao when restore fails", itemAfterFail)
         assertEquals(SyncQueueEntity.STATUS_FAILED, itemAfterFail?.status)
         assertEquals("retryCount must remain 999 for permanent failure, not reset to lower value", 999, itemAfterFail?.retryCount)
-        assertTrue("Queue item detail must mention failure to restore: ${itemAfterFail?.lastErrorDetail}",
+        assertTrue("Queue item detail must mention original failure",
+            itemAfterFail?.lastErrorDetail?.contains("Simulated 400 write error") == true)
+        assertFalse("Queue item detail must NOT mention restore failure in text",
             itemAfterFail?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertTrue("Restore is pending in payload", TransactionRepositoryImpl.isRestorePending(itemAfterFail!!))
 
         // 2. Transaction has not restored yet because restore read failed
         val unrestoredTxn = tDao.getById(txnId)
@@ -456,8 +459,9 @@ class VoidOlderBuildRecoveryTest {
         assertNotNull(item1)
         assertEquals(SyncQueueEntity.STATUS_FAILED, item1?.status)
         assertEquals(999, item1?.retryCount)
-        assertTrue("Detail mentions restore failure: ${item1?.lastErrorDetail}", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
         assertTrue("Detail preserves original refusal reason: ${item1?.lastErrorDetail}", item1?.lastErrorDetail?.contains("Sheet refused: transaction locked") == true)
+        assertFalse("Error text must NOT be rewritten with restore pending", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertTrue("Pending restore tracked in payload", TransactionRepositoryImpl.isRestorePending(item1!!))
 
         // Second sync: restore succeeds
         fakeSheet.onRequest = null
@@ -472,7 +476,7 @@ class VoidOlderBuildRecoveryTest {
         assertEquals(SyncQueueEntity.STATUS_FAILED, item2?.status)
         assertEquals(999, item2?.retryCount)
         assertTrue("Original refusal reason preserved: ${item2?.lastErrorDetail}", item2?.lastErrorDetail?.contains("Sheet refused: transaction locked") == true)
-        assertFalse("Restore pending cleared: ${item2?.lastErrorDetail}", item2?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertFalse("Restore pending cleared in payload", TransactionRepositoryImpl.isRestorePending(item2!!))
 
         val restoredTxn = tDao.getById(txnId)
         assertEquals("Phone matches sheet", "Electronics", restoredTxn?.merchant)
@@ -534,8 +538,9 @@ class VoidOlderBuildRecoveryTest {
         assertNotNull(item1)
         assertEquals(SyncQueueEntity.STATUS_FAILED, item1?.status)
         assertEquals(8, item1?.retryCount)
-        assertTrue("Detail mentions restore failure", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
         assertTrue("Detail preserves original 500 error", item1?.lastErrorDetail?.contains("Internal Server Error on void write") == true)
+        assertFalse("Error text must NOT be rewritten with restore pending", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertTrue("Restore is pending in payload", TransactionRepositoryImpl.isRestorePending(item1!!))
 
         // Second sync: fix faults, restore succeeds
         fakeSheet.onRequest = null
@@ -546,10 +551,268 @@ class VoidOlderBuildRecoveryTest {
         assertEquals(SyncQueueEntity.STATUS_FAILED, item2?.status)
         assertEquals(8, item2?.retryCount)
         assertTrue("Preserves original 500 error message", item2?.lastErrorDetail?.contains("Internal Server Error on void write") == true)
-        assertFalse("Restore pending cleared", item2?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertFalse("Restore pending cleared in payload", TransactionRepositoryImpl.isRestorePending(item2!!))
 
         val restoredTxn = tDao.getById(txnId)
         assertEquals("Books", restoredTxn?.merchant)
         assertEquals("Personal", restoredTxn?.status)
+    }
+
+    @Test
+    fun restorePendingTrackedInPayload_preservesOriginalReasonAndDoesNotOverwriteLaterLocalChange() = runBlocking {
+        val txnId = "item2_quoted_err_txn"
+
+        // Sheet has live entry
+        setCell(currentTab, 4, "D", "Gadgets")
+        setCell(currentTab, 4, "G", 900.0)
+        setCell(currentTab, 4, "I", 900.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        // Room has locally voided entry
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "HDFC", merchant = "[Void] Gadgets", tripTag = "", category = "Shopping",
+            totalAmount = 900.0, companions = "Personal", myShare = 900.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+
+        val originalRefusal = "batchUpdate failed for 'Dec26'!K5"
+        val restoreError = "Unable to parse range: 'Nov26'!A4:AF4"
+
+        var voidWriteFailed = false
+        fakeSheet.onRequest = { method, url ->
+            if (method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/"))) {
+                voidWriteFailed = true
+                400 to """{"error":{"code":400,"message":"$originalRefusal"}}"""
+            } else if (voidWriteFailed && method == "GET" && url.contains("values")) {
+                400 to """{"error":{"code":400,"message":"$restoreError"}}"""
+            } else null
+        }
+
+        val req = VoidExpenseRequest(id = txnId, deleteSheetRow = false, linkedPayableId = null, prior = null)
+        qDao.insert(SyncQueueEntity(
+            id = 80L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req)
+        ))
+
+        // 1st sync: void refused with original reason, restore read fails with restoreError
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val item1 = qDao.getById(80L)
+        assertNotNull(item1)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item1?.status)
+        // Original error detail must NOT be rewritten or mangled by restore error or PrivacyScrubber!
+        assertTrue("Original refusal reason preserved without rewrite: ${item1?.lastErrorDetail}", item1?.lastErrorDetail?.contains("batchUpdate failed for 'Dec26'!K5") == true)
+        assertFalse("Error text must NOT contain restore error", item1?.lastErrorDetail?.contains("Unable to parse range") == true)
+        assertFalse("Error text must NOT contain Could not restore prefix", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertTrue("Restore pending must be tracked via payload flag", TransactionRepositoryImpl.isRestorePending(item1!!))
+        val payload1 = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item1.payloadJson)
+        assertTrue(payload1.restorePending)
+        assertTrue(payload1.hasRestorePendingField)
+
+        // 2nd sync: restore succeeds
+        fakeSheet.onRequest = null
+        val preSync2Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val item2 = qDao.getById(80L)
+        assertNotNull(item2)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item2?.status)
+        assertTrue("Original refusal reason still preserved: ${item2?.lastErrorDetail}", item2?.lastErrorDetail?.contains("batchUpdate failed for 'Dec26'!K5") == true)
+        assertFalse("Error text must NOT contain Could not restore prefix", item2?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertFalse("Restore pending must be cleared after success", TransactionRepositoryImpl.isRestorePending(item2!!))
+        val payload2 = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item2.payloadJson)
+        assertFalse(payload2.restorePending)
+        assertTrue(payload2.hasRestorePendingField)
+
+        val restoredTxn = tDao.getById(txnId)
+        assertEquals("Gadgets", restoredTxn?.merchant)
+
+        // User makes a later local change to this entry
+        tDao.update(restoredTxn!!.copy(merchant = "User Renamed Gadgets"))
+
+        // 3rd sync: verify no restore reads and later local change is NOT overwritten
+        val preSync3Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val sync3Calls = fakeSheet.calls.drop(preSync3Calls)
+        val restoreReads = sync3Calls.filter { it.method == "GET" && it.url.contains("/values/") && it.url.contains("4") }
+        assertEquals("Third sync must make zero restore reads", 0, restoreReads.size)
+
+        val preservedTxn = tDao.getById(txnId)
+        assertEquals("User Renamed Gadgets", preservedTxn?.merchant)
+    }
+
+    @Test
+    fun restorePendingTrackedInPayload_handlesEmptyOriginalReason() = runBlocking {
+        val txnId = "item2_empty_err_txn"
+
+        setCell(currentTab, 4, "D", "Coffee")
+        setCell(currentTab, 4, "G", 150.0)
+        setCell(currentTab, 4, "I", 150.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "Cash", merchant = "[Void] Coffee", tripTag = "", category = "Food",
+            totalAmount = 150.0, companions = "Personal", myShare = 150.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+
+        var voidWriteFailed = false
+        fakeSheet.onRequest = { method, url ->
+            if (method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/"))) {
+                voidWriteFailed = true
+                400 to """{"error":{"code":400,"message":""}}"""
+            } else if (voidWriteFailed && method == "GET" && url.contains("values")) {
+                400 to """{"error":{"code":400,"message":"Restore failed"}}"""
+            } else null
+        }
+
+        val req = VoidExpenseRequest(id = txnId, deleteSheetRow = false, linkedPayableId = null, prior = null)
+        qDao.insert(SyncQueueEntity(
+            id = 81L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req)
+        ))
+
+        // 1st sync: empty original reason
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val item1 = qDao.getById(81L)
+        assertNotNull(item1)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item1?.status)
+        assertFalse("Error text must NOT contain Could not restore prefix", item1?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertTrue("Restore pending must be true", TransactionRepositoryImpl.isRestorePending(item1!!))
+
+        // 2nd sync: restore succeeds
+        fakeSheet.onRequest = null
+        val preSync2Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val item2 = qDao.getById(81L)
+        assertNotNull(item2)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item2?.status)
+        assertFalse("Error text must NOT contain Could not restore prefix", item2?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+        assertFalse("Restore pending cleared", TransactionRepositoryImpl.isRestorePending(item2!!))
+
+        // 3rd sync: makes no restore reads
+        val preSync3Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+        val sync3Calls = fakeSheet.calls.drop(preSync3Calls)
+        val restoreReads = sync3Calls.filter { it.method == "GET" && it.url.contains("/values/") && it.url.contains("4") }
+        assertEquals("Third sync makes no restore reads", 0, restoreReads.size)
+
+        // Also test older item with empty original reason (Could not restore from sheet... without [Original: marker)
+        val legacyId = "item2_legacy_empty_orig"
+        setCell(currentTab, 5, "D", "Snacks")
+        setCell(currentTab, 5, "G", 80.0)
+        setCell(currentTab, 5, "I", 80.0)
+        setCell(currentTab, 5, "J", 0.0)
+        setCell(currentTab, 5, "K", "Personal")
+        setCell(currentTab, 5, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, legacyId)
+
+        tDao.insert(TransactionEntity(
+            id = legacyId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "Cash", merchant = "[Void] Snacks", tripTag = "", category = "Food",
+            totalAmount = 80.0, companions = "Personal", myShare = 80.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 5
+        ))
+
+        qDao.insert(SyncQueueEntity(
+            id = 85L,
+            transactionId = legacyId,
+            operationType = SyncQueueEntity.OP_VOID,
+            status = SyncQueueEntity.STATUS_FAILED,
+            retryCount = 999,
+            lastErrorKind = "PERMANENT_ERROR",
+            lastErrorDetail = "Could not restore from sheet: Unable to parse range: 'Nov26'!A4:AF4",
+            payloadJson = """{"id":"$legacyId","deleteSheetRow":false}"""
+        ))
+        val legacyItem = qDao.getById(85L)!!
+        assertTrue("Older item without suffix counts as restore pending", TransactionRepositoryImpl.isRestorePending(legacyItem))
+
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val restoredLegacy = qDao.getById(85L)!!
+        assertEquals("Empty original reason extracted cleanly without prefix", "", restoredLegacy.lastErrorDetail)
+        assertFalse("Must not count as restore pending anymore", TransactionRepositoryImpl.isRestorePending(restoredLegacy))
+
+        // Next sync: no restore reads made
+        val preLegacyNextCalls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+        val legacyNextCalls = fakeSheet.calls.drop(preLegacyNextCalls)
+        val legacyReads = legacyNextCalls.filter { it.method == "GET" && it.url.contains("/values/") && it.url.contains("5") }
+        assertEquals("Makes no restore reads on subsequent sync", 0, legacyReads.size)
+    }
+
+    @Test
+    fun olderBuildItem_withoutRestorePendingField_isRestoredOnceAndNeverAgain() = runBlocking {
+        val txnId = "legacy_item_restore_once"
+
+        setCell(currentTab, 4, "D", "Groceries")
+        setCell(currentTab, 4, "G", 500.0)
+        setCell(currentTab, 4, "I", 500.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "Cash", merchant = "[Void] Groceries", tripTag = "", category = "Food",
+            totalAmount = 500.0, companions = "Personal", myShare = 500.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+
+        // Older build payload without restorePending field
+        val legacyPayload = """{"id":"$txnId","deleteSheetRow":false}"""
+        val legacyErrorDetail = "Could not restore from sheet: Unable to parse range: 'Nov26'!A4:AF4 [Original: batchUpdate failed for 'Dec26'!K5]"
+
+        qDao.insert(SyncQueueEntity(
+            id = 82L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            status = SyncQueueEntity.STATUS_FAILED,
+            retryCount = 999,
+            lastErrorKind = "PERMANENT_ERROR",
+            lastErrorDetail = legacyErrorDetail,
+            payloadJson = legacyPayload
+        ))
+
+        val legacyItem = qDao.getById(82L)!!
+        assertTrue("Older item with prefix must count as restore pending", TransactionRepositoryImpl.isRestorePending(legacyItem))
+
+        // 1st sync: restore succeeds
+        val preSync1Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val restoredTxn = tDao.getById(txnId)
+        assertEquals("Groceries", restoredTxn?.merchant)
+
+        val itemAfterSync = qDao.getById(82L)!!
+        assertEquals(SyncQueueEntity.STATUS_FAILED, itemAfterSync.status)
+        assertEquals("batchUpdate failed for 'Dec26'!K5", itemAfterSync.lastErrorDetail)
+        assertFalse("Must no longer be restore pending", TransactionRepositoryImpl.isRestorePending(itemAfterSync))
+        val parsedPayload = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(itemAfterSync.payloadJson)
+        assertTrue(parsedPayload.hasRestorePendingField)
+        assertFalse(parsedPayload.restorePending)
+
+        // Modify local transaction
+        tDao.update(restoredTxn!!.copy(merchant = "User Updated Groceries"))
+
+        // Next sync: no restore reads made, local change kept intact
+        val preSync2Calls = fakeSheet.calls.size
+        repo.syncPendingTransactions(userInitiated = true)
+        val sync2Calls = fakeSheet.calls.drop(preSync2Calls)
+        val restoreReads = sync2Calls.filter { it.method == "GET" && it.url.contains("/values/") && it.url.contains("4") }
+        assertEquals("Sync makes no restore reads for already-restored legacy item", 0, restoreReads.size)
+        assertEquals("User Updated Groceries", tDao.getById(txnId)?.merchant)
     }
 }

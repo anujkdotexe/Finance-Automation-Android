@@ -180,6 +180,9 @@ class TransactionRepositorySyncTest {
         override suspend fun updatePlanJson(id: Long, planJson: String?) {
             queue[id]?.let { queue[id] = it.copy(planJson = planJson) }
         }
+        override suspend fun updatePayloadJson(id: Long, payloadJson: String) {
+            queue[id]?.let { queue[id] = it.copy(payloadJson = payloadJson) }
+        }
         override suspend fun updateTransactionId(oldTransactionId: String, newTransactionId: String) {
             queue.values.filter { it.transactionId == oldTransactionId }.forEach {
                 queue[it.id] = it.copy(transactionId = newTransactionId)
