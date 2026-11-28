@@ -4,6 +4,7 @@ import com.financeautomation.core.constants.SheetSchemaConstants
 import com.financeautomation.core.model.Result
 import com.financeautomation.core.model.ReviewState
 import com.financeautomation.core.model.SyncState
+import com.financeautomation.core.model.TransactionStatus
 import com.financeautomation.data.local.entity.SyncQueueEntity
 import com.financeautomation.data.remote.AccountingPlanJsonAdapter
 import com.financeautomation.data.remote.GoogleApiError
@@ -288,6 +289,88 @@ class SyncErrorHandlingTest {
         val item404 = h404.queueOf("txn_404")
         assertEquals(999, item404.retryCount)
         assertEquals(SyncQueueEntity.STATUS_FAILED, item404.status)
+    }
+
+    @Test
+    fun replayMovedRowSearchReadErrorLeavesItemQueued() = runBlocking {
+        val h = SyncHarness(tabs = listOf("Nov26", "Dec26"))
+        val expenseId = "txn_replay_moved_err"
+        val txn = h.expense(expenseId).copy(
+            merchant = "Dinner",
+            category = "Food & Drink",
+            totalAmount = 500.0,
+            myShare = 500.0,
+            owedToMe = 0.0,
+            status = TransactionStatus.PERSONAL,
+            reviewState = ReviewState.CONFIRMED,
+            syncState = SyncState.PENDING,
+            sheetRowIndex = null
+        )
+        h.tDao.insert(com.financeautomation.data.local.entity.TransactionEntity.fromDomain(txn))
+
+        // Create a plan saved in queue (item.planJson != null)
+        val plan = AccountingPlan(edits = emptyList(), appends = emptyList())
+        val queueItem = SyncQueueEntity(
+            id = 501L,
+            transactionId = expenseId,
+            operationType = SyncQueueEntity.OP_INSERT,
+            payloadJson = "{}",
+            planJson = AccountingPlanJsonAdapter.toJson(plan),
+            status = SyncQueueEntity.STATUS_PENDING,
+            retryCount = 1
+        )
+        h.qDao.insert(queueItem)
+
+        // findDebitRow on "Nov26" returns null (empty), but reading "Dec26" fails with 500 error
+        h.server.fail = { call, _ ->
+            if (!call.url.contains("batchGet") && call.url.contains("Dec26") && call.url.contains("values")) {
+                500 to "Internal Server Error reading Dec26"
+            } else null
+        }
+
+        h.repo.syncPendingTransactions(userInitiated = true)
+        val itemInQueue = h.qDao.getById(501L)
+        org.junit.Assert.assertNotNull("Item must stay queued when searching another month tab errors", itemInQueue)
+        assertNotEquals("Transaction must not be marked SYNCED", SyncState.SYNCED.name, h.tDao.rows[expenseId]?.syncState)
+    }
+
+    @Test
+    fun syncDeliveringNothingWithFailedReconcileLeavesOldSyncTimestamp() = runBlocking {
+        val h = SyncHarness(tabs = listOf("Nov26"))
+        val oldTimestamp = 12345L
+        h.prefs.setLastSyncTimestamp(oldTimestamp)
+
+        // Queue has an item that delivers nothing
+        val expenseId = "txn_failed_item"
+        val txn = h.expense(expenseId).copy(
+            reviewState = ReviewState.CONFIRMED
+        )
+        h.tDao.insert(com.financeautomation.data.local.entity.TransactionEntity.fromDomain(txn))
+        h.qDao.insert(
+            SyncQueueEntity(
+                id = 601L,
+                transactionId = expenseId,
+                operationType = SyncQueueEntity.OP_INSERT,
+                payloadJson = "{}",
+                status = SyncQueueEntity.STATUS_PENDING
+            )
+        )
+
+        // The item fails with 400 (non-transport error, so st.isTransportFailure() is false).
+        // Then reconcile runs and its read fails with 500.
+        h.server.fail = { call, _ ->
+            if (call.url.contains("batchGet")) {
+                500 to "Reconcile failed"
+            } else if (call.method == "POST") {
+                400 to "Bad Request"
+            } else null
+        }
+
+        val res = h.repo.syncPendingTransactions(userInitiated = true)
+        assertTrue(res is Result.Error)
+
+        val lastSync = h.prefs.getLastSyncTimestampSync()
+        assertEquals("Last sync timestamp must remain unchanged when queue delivers nothing and reconcile fails", oldTimestamp, lastSync)
     }
 }
 

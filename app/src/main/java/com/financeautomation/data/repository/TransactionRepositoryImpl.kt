@@ -478,13 +478,7 @@ class TransactionRepositoryImpl(
         !sheets.getCellString(spreadsheetId, tab, "L3").orFail().equals("Note", ignoreCase = true)
     }
 
-    private suspend fun checkAndWriteVoid(
-        sheets: GoogleSheetsClient,
-        spreadsheetId: String,
-        tabName: String,
-        txn: Transaction,
-        req: com.financeautomation.domain.model.VoidExpenseRequest
-    ): VoidDelivery {
+    private fun checkCarriedCopyRefusal(txn: Transaction): com.financeautomation.domain.model.VoidBlockedException? {
         if (com.financeautomation.domain.usecase.CarriedCopies.isCopy(txn) &&
             (txn.owedToMe > 0.0 || (txn.companions.isNotBlank() && !txn.companions.equals("Personal", ignoreCase = true)))
         ) {
@@ -497,10 +491,19 @@ class TransactionRepositoryImpl(
             } else {
                 "This is a carried copy of a debt from an earlier month. Void the original entry there instead."
             }
-            return VoidDelivery.Failed(
-                com.financeautomation.domain.model.VoidBlockedException(reason, sourceMonth, msg)
-            )
+            return com.financeautomation.domain.model.VoidBlockedException(reason, sourceMonth, msg)
         }
+        return null
+    }
+
+    private suspend fun checkAndWriteVoid(
+        sheets: GoogleSheetsClient,
+        spreadsheetId: String,
+        tabName: String,
+        txn: Transaction,
+        req: com.financeautomation.domain.model.VoidExpenseRequest
+    ): VoidDelivery {
+        checkCarriedCopyRefusal(txn)?.let { return VoidDelivery.Failed(it) }
 
         // 1. Where the expense row is now
         var voidSpreadsheetId = spreadsheetId
@@ -1116,6 +1119,26 @@ class TransactionRepositoryImpl(
         // Older build void has no saved prior state (req.prior == null).
         // Read the values directly from the sheet (never guess), also for months outside current reconcile window.
         return restoreFromSheet(id, req)
+    }
+
+    private suspend fun retryPendingVoidRestores() {
+        val qDao = resolveSyncQueueDao()
+        val allQueued = qDao.getAllQueueFlow().first()
+        for (item in allQueued) {
+            if (item.operationType == SyncQueueEntity.OP_VOID &&
+                item.lastErrorDetail?.startsWith("Could not restore from sheet") == true
+            ) {
+                val req = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson)
+                val res = restoreBeforeVoid(item.transactionId, req)
+                if (res is Result.Success) {
+                    qDao.delete(item)
+                } else if (res is Result.Error) {
+                    val kind = SyncErrorKind.fromThrowable(res.exception).name
+                    val detail = "Could not restore from sheet: ${res.exception.message ?: res.exception.javaClass.simpleName}"
+                    qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, 999, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+                }
+            }
+        }
     }
 
     /** The sheet refused the void: the local rows go back, the debt takes the sheet's values, the user is told. */
@@ -1778,20 +1801,7 @@ class TransactionRepositoryImpl(
             }
 
             val domainTxn = existing.toDomain()
-            if (com.financeautomation.domain.usecase.CarriedCopies.isCopy(domainTxn) &&
-                (existing.owedToMe > 0.0 || (existing.companions.isNotBlank() && !existing.companions.equals("Personal", ignoreCase = true)))
-            ) {
-                val sourceMonth = com.financeautomation.domain.usecase.CarriedCopies.sourceTabName(existing.merchant)
-                val reason = com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY
-                lastVoidBlockReasonHolder = reason
-                lastVoidBlockedSourceMonthHolder = sourceMonth
-                val msg = if (sourceMonth != null) {
-                    "This is a carried copy of a debt from $sourceMonth. Void the original entry in $sourceMonth instead."
-                } else {
-                    "This is a carried copy of a debt from an earlier month. Void the original entry there instead."
-                }
-                return Result.Error(com.financeautomation.domain.model.VoidBlockedException(reason, sourceMonth, msg))
-            }
+            checkCarriedCopyRefusal(domainTxn)?.let { return Result.Error(it) }
 
             val voidTitle = if (existing.merchant.startsWith("[Void] ")) {
                 existing.merchant
@@ -2193,19 +2203,8 @@ class TransactionRepositoryImpl(
             }
 
             val domainTxn = existing.toDomain()
-            if (voidIt && com.financeautomation.domain.usecase.CarriedCopies.isCopy(domainTxn) &&
-                (existing.owedToMe > 0.0 || (existing.companions.isNotBlank() && !existing.companions.equals("Personal", ignoreCase = true)))
-            ) {
-                val sourceMonth = com.financeautomation.domain.usecase.CarriedCopies.sourceTabName(existing.merchant)
-                val reason = com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY
-                lastVoidBlockReasonHolder = reason
-                lastVoidBlockedSourceMonthHolder = sourceMonth
-                val msg = if (sourceMonth != null) {
-                    "This is a carried copy of a debt from $sourceMonth. Void the original entry in $sourceMonth instead."
-                } else {
-                    "This is a carried copy of a debt from an earlier month. Void the original entry there instead."
-                }
-                return@withContext Result.Error(com.financeautomation.domain.model.VoidBlockedException(reason, sourceMonth, msg))
+            if (voidIt) {
+                checkCarriedCopyRefusal(domainTxn)?.let { return@withContext Result.Error(it) }
             }
             val updated = if (voidIt) {
                 val voidTitle = if (existing.merchant.startsWith("[Void] ")) {
@@ -2374,6 +2373,7 @@ class TransactionRepositoryImpl(
             val syncQueueDao = resolveSyncQueueDao()
 
             syncQueueDao.recoverRetryableFailedItems()
+            retryPendingVoidRestores()
 
             val pendingItems = syncQueueDao.getPendingQueueFifo(maxRetries = MAX_SYNC_RETRIES)
             if (pendingItems.isEmpty()) {
@@ -2967,6 +2967,17 @@ class TransactionRepositoryImpl(
                     }
                     SyncQueueEntity.OP_VOID -> {
                         val voidReq = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson)
+                        if (item.lastErrorDetail?.startsWith("Could not restore from sheet") == true) {
+                            val res = restoreBeforeVoid(txn.id, voidReq)
+                            if (res is Result.Success) {
+                                syncQueueDao.delete(item)
+                            } else if (res is Result.Error) {
+                                val kind = SyncErrorKind.fromThrowable(res.exception).name
+                                val detail = "Could not restore from sheet: ${res.exception.message ?: res.exception.javaClass.simpleName}"
+                                syncQueueDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, 999, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+                            }
+                            continue
+                        }
                         // A plan stored by an older build is not reused: its row numbers may point at other rows now
                         when (val outcome = deliverVoid(googleSheetsClient, spreadsheetId, tabName, txn, voidReq)) {
                             is VoidDelivery.Done -> {
@@ -3936,7 +3947,8 @@ class TransactionRepositoryImpl(
             if (res is Result.Error) {
                 val kind = SyncErrorKind.fromThrowable(res.exception).name
                 val detail = "Could not restore from sheet: ${res.exception.message ?: res.exception.javaClass.simpleName}"
-                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+                val currentRetries = qDao.getById(item.id)?.retryCount ?: 999
+                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, currentRetries, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
             }
         }
         return stopRun
