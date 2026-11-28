@@ -258,6 +258,11 @@ class SettlementWaterfallUseCase {
             if (!embeddedUuid.isNullOrBlank()) {
                 val byEmbedded = debits.find { it.uuid != null && AccountingUtils.eq(it.uuid, embeddedUuid) }
                 if (byEmbedded != null) return byEmbedded
+                // When the reference carries an id and no debit has that id, do not match another row with a different non-blank id
+                val tabName = (matcher.group(1) ?: matcher.group(2) ?: "").trim()
+                val rowNum = matcher.group(3)?.toIntOrNull() ?: 0
+                val atRow = debits.find { AccountingUtils.eq(it.tab, tabName) && it.row == rowNum }
+                return if (atRow != null && atRow.uuid.isNullOrBlank()) atRow else null
             }
             val tabName = (matcher.group(1) ?: matcher.group(2) ?: "").trim()
             val rowNum = matcher.group(3)?.toIntOrNull() ?: 0
