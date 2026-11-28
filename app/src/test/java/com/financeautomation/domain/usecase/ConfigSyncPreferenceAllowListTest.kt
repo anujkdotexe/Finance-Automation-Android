@@ -2,6 +2,8 @@ package com.financeautomation.domain.usecase
 
 import com.financeautomation.core.constants.ConfigConstants
 import com.financeautomation.core.model.Result
+import com.financeautomation.data.remote.GoogleSheetsClient
+import com.financeautomation.data.remote.TokenProvider
 import com.financeautomation.data.local.ConfigSyncLocalGatewayImpl
 import com.financeautomation.data.local.dao.CategoryDao
 import com.financeautomation.data.local.dao.CompanionDao
@@ -18,6 +20,8 @@ import com.financeautomation.testutil.InMemoryPreferenceDao
 import com.financeautomation.testutil.MutableTestClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -258,5 +262,117 @@ class ConfigSyncPreferenceAllowListTest {
         assertEquals("system", prefDao.getPreference("key_theme_mode"))
         // And synced preference was pulled
         assertEquals("SBI", prefDao.getPreference("key_default_account"))
+    }
+
+    @Test
+    fun cleanedFlagIsPerSpreadsheetId_secondWorkbookAlsoGetsCleared() = runBlocking {
+        val sheet1 = FakeConfigSheet()
+        val sheet2 = FakeConfigSheet()
+        val prefDao = InMemoryPreferenceDao()
+
+        // Add old local-only rows to both sheets
+        val oldTimestamp = t0.minusSeconds(3600).toString()
+        sheet1.addRow("pref", "device_id", "old_dev_1", "", "", "", oldTimestamp, "old_phone", "")
+        sheet2.addRow("pref", "device_id", "old_dev_2", "", "", "", oldTimestamp, "old_phone", "")
+
+        val devRowIdx1 = sheet1.indexOfKey("pref", "device_id")
+        val devRowIdx2 = sheet2.indexOfKey("pref", "device_id")
+        assertTrue(devRowIdx1 >= 0)
+        assertTrue(devRowIdx2 >= 0)
+
+        val accountDao = InMemoryAccountDao()
+        val gateway = ConfigSyncLocalGatewayImpl(
+            accountDao = accountDao,
+            categoryDao = mockCategoryDao(),
+            companionDao = mockCompanionDao(),
+            tripTagDao = mockTripTagDao(),
+            preferenceDao = prefDao,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val prefsRepo = PreferencesRepositoryImpl(isTestHeadless = true)
+
+        val tokenProvider = object : TokenProvider {
+            override fun getAccessToken(): String = "token"
+            override fun refreshAccessToken(): String = "token"
+        }
+        val multiInterceptor = Interceptor { chain ->
+            val url = java.net.URLDecoder.decode(chain.request().url.toString(), "UTF-8")
+            if (url.contains("sheet_2")) sheet2.respond(chain) else sheet1.respond(chain)
+        }
+        val multiClient = GoogleSheetsClient(
+            OkHttpClient.Builder().addInterceptor(multiInterceptor).build(),
+            tokenProvider
+        )
+
+        val configRepo = ConfigRepositoryImpl(
+            googleSheetsClient = multiClient,
+            ioDispatcher = Dispatchers.Unconfined,
+            clock = clock
+        )
+        val phone = SyncConfigUseCase(
+            configRepository = configRepo,
+            localGateway = gateway,
+            preferencesRepository = prefsRepo,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        // Push to sheet 1
+        val res1 = phone.push("sheet_1")
+        assertTrue(res1 is Result.Success)
+        assertTrue("Sheet 1 local row cleared", sheet1.cells[devRowIdx1].all { it.isBlank() })
+
+        // Push to sheet 2 (even though local gateway is clean, sheet_2 must be cleared because flag is per-sheet!)
+        val res2 = phone.push("sheet_2")
+        assertTrue(res2 is Result.Success)
+        assertTrue("Sheet 2 local row cleared", sheet2.cells[devRowIdx2].all { it.isBlank() })
+
+        // Subsequent pushes to sheet_1 and sheet_2 do no reads
+        val readCount1 = sheet1.readRanges.size
+        val readCount2 = sheet2.readRanges.size
+        phone.push("sheet_1")
+        phone.push("sheet_2")
+        assertEquals(readCount1, sheet1.readRanges.size)
+        assertEquals(readCount2, sheet2.readRanges.size)
+    }
+
+    @Test
+    fun failedBatchClearValuesSurfacesErrorAndLeavesCleanedFlagUnset() = runBlocking {
+        val sheet = FakeConfigSheet()
+        val prefDao = InMemoryPreferenceDao()
+        val oldTimestamp = t0.minusSeconds(3600).toString()
+        sheet.addRow("pref", "device_id", "old_dev", "", "", "", oldTimestamp, "old_phone", "")
+
+        val accountDao = InMemoryAccountDao()
+        val gateway = ConfigSyncLocalGatewayImpl(
+            accountDao = accountDao,
+            categoryDao = mockCategoryDao(),
+            companionDao = mockCompanionDao(),
+            tripTagDao = mockTripTagDao(),
+            preferenceDao = prefDao,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val prefsRepo = PreferencesRepositoryImpl(isTestHeadless = true)
+        val configRepo = ConfigRepositoryImpl(
+            googleSheetsClient = sheet.client(),
+            ioDispatcher = Dispatchers.Unconfined,
+            clock = clock
+        )
+        val phone = SyncConfigUseCase(
+            configRepository = configRepo,
+            localGateway = gateway,
+            preferencesRepository = prefsRepo,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        sheet.failBatchClear = true
+        val pushErr = phone.push("test_sheet_id")
+        assertTrue("Failed batchClearValues must surface as error", pushErr is Result.Error)
+        assertEquals("Flag must remain unset when clear fails", null, prefsRepo.getPreference("config_local_only_cleaned_test_sheet_id"))
+
+        // When fault is resolved, next push succeeds and sets the flag
+        sheet.failBatchClear = false
+        val pushOk = phone.push("test_sheet_id")
+        assertTrue("Next push must succeed", pushOk is Result.Success)
+        assertEquals("Flag is set after successful clear", "true", prefsRepo.getPreference("config_local_only_cleaned_test_sheet_id"))
     }
 }
