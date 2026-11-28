@@ -940,7 +940,7 @@ class WorkbookReplacedRequeueTest {
         val queuedItem = queueItems.first()
         assertEquals(SyncQueueEntity.OP_INSERT, queuedItem.operationType)
         assertEquals(SyncQueueEntity.STATUS_PENDING, queuedItem.status)
-        assertEquals("tx_upd", queuedItem.payloadJson)
+        assertEquals("restore:tx_upd", queuedItem.payloadJson)
 
         val updatedTxn = tDao.getById("tx_upd")
         assertNotNull(updatedTxn)
