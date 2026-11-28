@@ -41,6 +41,7 @@ class FakeSheetApplier(
     }
 
     var forceFindRowError: Boolean = false
+    var onRequest: ((method: String, url: String) -> Pair<Int, String>?)? = null
 
     /** When true, every read of a single range fails; reads of many ranges at once still work. */
     var failSingleRangeReads: Boolean = false
@@ -188,6 +189,8 @@ class FakeSheetApplier(
         val method = call.method
         val url = call.url
         val body = call.body
+
+        onRequest?.invoke(method, url)?.let { return it }
 
         if (forceFindRowError && method == "GET" && (url.contains("AF") || url.contains("AE") || url.contains("AD4:AD") || url.contains("AC4:AC") || url.contains(":AD") || url.contains(":AC"))) {
             return 500 to """{"error":{"code":500,"message":"Simulated 500 read error"}}"""

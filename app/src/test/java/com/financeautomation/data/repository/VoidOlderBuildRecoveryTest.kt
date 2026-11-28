@@ -326,4 +326,82 @@ class VoidOlderBuildRecoveryTest {
         assertEquals("Pharmacy", restoredTxn?.merchant)
         assertEquals("Personal", restoredTxn?.status)
     }
+
+    @Test
+    fun olderBuildVoid_finalFailure_restoreReadFails_reasonVisible_andRetriesRestoreOnNextSyncWithoutResendingVoid() = runBlocking {
+        val txnId = "legacy_final_fail_txn"
+
+        // On sheet: live transaction
+        setCell(currentTab, 4, "D", "Pharmacy")
+        setCell(currentTab, 4, "G", 800.0)
+        setCell(currentTab, 4, "I", 800.0)
+        setCell(currentTab, 4, "J", 0.0)
+        setCell(currentTab, 4, "K", "Personal")
+        setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_UUID, txnId)
+
+        // In Room: locally marked void
+        tDao.insert(TransactionEntity(
+            id = txnId, timestamp = nowMillis, dateSerial = fixedDateSerial, timeSerial = fixedTimeSerial,
+            account = "Cash", merchant = "[Void] Pharmacy", tripTag = "", category = "Health",
+            totalAmount = 800.0, companions = "Personal", myShare = 800.0, owedToMe = 0.0,
+            status = "Void", sourcePackage = "", syncState = SyncState.VOID.name, sheetRowIndex = 4
+        ))
+
+        // The void write fails with 400 (permanent final failure), then restore read fails with 500
+        var writeFailed = false
+        fakeSheet.onRequest = { method, url ->
+            if (method == "POST" && (url.contains("values:batchUpdate") || url.contains("values/"))) {
+                writeFailed = true
+                400 to """{"error":{"code":400,"message":"Simulated 400 write error"}}"""
+            } else if (writeFailed && method == "GET" && url.contains("values")) {
+                500 to """{"error":{"code":500,"message":"Simulated 500 read error during restore"}}"""
+            } else null
+        }
+
+        val req = VoidExpenseRequest(
+            id = txnId,
+            deleteSheetRow = false,
+            linkedPayableId = null,
+            prior = null
+        )
+        qDao.insert(SyncQueueEntity(
+            id = 56L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_VOID,
+            payloadJson = AccountingRequestJsonAdapter.voidExpenseRequestToJson(req)
+        ))
+
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // 1. Queue item must remain in syncQueueDao, marked STATUS_FAILED with retryCount 999 (not reset to 0)
+        val itemAfterFail = qDao.getById(56L)
+        assertNotNull("Queue item must remain in syncQueueDao when restore fails", itemAfterFail)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, itemAfterFail?.status)
+        assertEquals("retryCount must remain 999 for permanent failure, not reset to lower value", 999, itemAfterFail?.retryCount)
+        assertTrue("Queue item detail must mention failure to restore: ${itemAfterFail?.lastErrorDetail}",
+            itemAfterFail?.lastErrorDetail?.contains("Could not restore from sheet") == true)
+
+        // 2. Transaction has not restored yet because restore read failed
+        val unrestoredTxn = tDao.getById(txnId)
+        assertEquals("Void", unrestoredTxn?.status)
+
+        // 3. Fix faults for retry
+        fakeSheet.onRequest = null
+
+        val preRetryCalls = fakeSheet.calls.size
+
+        // Run sync again WITHOUT resetting queue item (retryCount is 999!)
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val retryCalls = fakeSheet.calls.drop(preRetryCalls)
+
+        // 4. Verify: refused void was NOT resent to the sheet!
+        assertEquals("Permanently refused void must not be resent to the sheet", 0, retryCalls.count { it.method == "POST" && it.url.contains("values") })
+
+        // 5. Restore succeeded on retry: phone now matches the sheet and queue item is deleted!
+        val restoredTxn = tDao.getById(txnId)
+        assertEquals("Pharmacy", restoredTxn?.merchant)
+        assertEquals("Personal", restoredTxn?.status)
+        assertEquals("Item must be removed from queue once restore succeeds", null, qDao.getById(56L))
+    }
 }
