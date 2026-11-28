@@ -1125,17 +1125,17 @@ class TransactionRepositoryImpl(
         val qDao = resolveSyncQueueDao()
         val allQueued = qDao.getAllQueueFlow().first()
         for (item in allQueued) {
-            if (item.operationType == SyncQueueEntity.OP_VOID &&
-                item.lastErrorDetail?.startsWith("Could not restore from sheet") == true
-            ) {
+            if (isRestorePending(item)) {
                 val req = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson)
                 val res = restoreBeforeVoid(item.transactionId, req)
                 if (res is Result.Success) {
-                    qDao.delete(item)
+                    val originalDetail = extractOriginalDetail(item.lastErrorDetail)
+                    qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, item.lastErrorKind, originalDetail)
                 } else if (res is Result.Error) {
-                    val kind = SyncErrorKind.fromThrowable(res.exception).name
-                    val detail = "Could not restore from sheet: ${res.exception.message ?: res.exception.javaClass.simpleName}"
-                    qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, 999, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+                    val originalDetail = extractOriginalDetail(item.lastErrorDetail)
+                    val restoreMsg = res.exception.message ?: res.exception.javaClass.simpleName
+                    val detail = formatRestorePendingError(restoreMsg, originalDetail)
+                    qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, item.lastErrorKind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
                 }
             }
         }
@@ -2967,17 +2967,6 @@ class TransactionRepositoryImpl(
                     }
                     SyncQueueEntity.OP_VOID -> {
                         val voidReq = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson)
-                        if (item.lastErrorDetail?.startsWith("Could not restore from sheet") == true) {
-                            val res = restoreBeforeVoid(txn.id, voidReq)
-                            if (res is Result.Success) {
-                                syncQueueDao.delete(item)
-                            } else if (res is Result.Error) {
-                                val kind = SyncErrorKind.fromThrowable(res.exception).name
-                                val detail = "Could not restore from sheet: ${res.exception.message ?: res.exception.javaClass.simpleName}"
-                                syncQueueDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, 999, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
-                            }
-                            continue
-                        }
                         // A plan stored by an older build is not reused: its row numbers may point at other rows now
                         when (val outcome = deliverVoid(googleSheetsClient, spreadsheetId, tabName, txn, voidReq)) {
                             is VoidDelivery.Done -> {
@@ -3942,13 +3931,18 @@ class TransactionRepositoryImpl(
         if (item.operationType == SyncQueueEntity.OP_VOID &&
             qDao.getById(item.id)?.status == SyncQueueEntity.STATUS_FAILED
         ) {
+            val failedItem = qDao.getById(item.id) ?: item
+            val originalDetail = extractOriginalDetail(failedItem.lastErrorDetail)
+            val originalKind = failedItem.lastErrorKind
+            val currentRetries = failedItem.retryCount
             // Until a retry succeeds the sheet still shows the entry, so this device shows it too
             val res = restoreBeforeVoid(item.transactionId, AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson))
             if (res is Result.Error) {
-                val kind = SyncErrorKind.fromThrowable(res.exception).name
-                val detail = "Could not restore from sheet: ${res.exception.message ?: res.exception.javaClass.simpleName}"
-                val currentRetries = qDao.getById(item.id)?.retryCount ?: 999
-                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, currentRetries, kind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+                val restoreMsg = res.exception.message ?: res.exception.javaClass.simpleName
+                val detail = formatRestorePendingError(restoreMsg, originalDetail)
+                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, currentRetries, originalKind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+            } else {
+                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, currentRetries, originalKind, originalDetail)
             }
         }
         return stopRun
@@ -4033,5 +4027,44 @@ class TransactionRepositoryImpl(
         private const val CHECK_ALL_MONTHS_KEY = "check_all_months"
         const val CHECK_ALL_MONTHS_COOLDOWN_MS = 10 * 60 * 1000L
         const val AMOUNT_MESSAGE: String = "Enter an amount greater than zero"
+
+        private const val ORIGINAL_ERROR_PREFIX = " [Original: "
+        private const val ORIGINAL_ERROR_SUFFIX = "]"
+
+        fun formatRestorePendingError(restoreErrorMessage: String, originalDetail: String): String {
+            val cleanOriginal = extractOriginalDetail(originalDetail)
+            if (cleanOriginal.isBlank()) return "Could not restore from sheet: $restoreErrorMessage"
+            val prefix = "Could not restore from sheet: "
+            val suffix = "$ORIGINAL_ERROR_PREFIX$cleanOriginal$ORIGINAL_ERROR_SUFFIX"
+            val maxRestoreLen = com.financeautomation.core.utils.PrivacyScrubber.MAX_LENGTH - prefix.length - suffix.length
+            val trimmedRestore = if (maxRestoreLen > 0 && restoreErrorMessage.length > maxRestoreLen) {
+                restoreErrorMessage.take(maxRestoreLen)
+            } else if (maxRestoreLen <= 0) {
+                "failed"
+            } else {
+                restoreErrorMessage
+            }
+            val combined = "$prefix$trimmedRestore$suffix"
+            return if (combined.length > com.financeautomation.core.utils.PrivacyScrubber.MAX_LENGTH) {
+                val availOrig = (com.financeautomation.core.utils.PrivacyScrubber.MAX_LENGTH - prefix.length - "failed$ORIGINAL_ERROR_PREFIX$ORIGINAL_ERROR_SUFFIX".length).coerceAtLeast(10)
+                "$prefix" + "failed$ORIGINAL_ERROR_PREFIX${cleanOriginal.take(availOrig)}$ORIGINAL_ERROR_SUFFIX"
+            } else {
+                combined
+            }
+        }
+
+        fun extractOriginalDetail(detail: String?): String {
+            if (detail == null) return ""
+            if (detail.contains(ORIGINAL_ERROR_PREFIX) && detail.endsWith(ORIGINAL_ERROR_SUFFIX)) {
+                return detail.substringAfter(ORIGINAL_ERROR_PREFIX).substringBeforeLast(ORIGINAL_ERROR_SUFFIX)
+            }
+            return detail
+        }
+
+        fun isRestorePending(item: SyncQueueEntity): Boolean {
+            return item.operationType == SyncQueueEntity.OP_VOID &&
+                item.status == SyncQueueEntity.STATUS_FAILED &&
+                item.lastErrorDetail?.startsWith("Could not restore from sheet") == true
+        }
     }
 }
