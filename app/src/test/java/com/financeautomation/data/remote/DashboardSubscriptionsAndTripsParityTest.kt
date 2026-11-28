@@ -32,6 +32,8 @@ class DashboardSubscriptionsAndTripsParityTest {
         // Must filter on due date and active
         assertTrue("Formula must use due date column $expectedDateCol", formula.contains("'Subscriptions'!${expectedDateCol}4:$expectedDateCol"))
         assertTrue("Formula must filter by due date >= TODAY() using column $expectedDateCol", formula.contains("'Subscriptions'!${expectedDateCol}4:$expectedDateCol>=TODAY()"))
+        assertTrue("Formula must filter by due date < TODAY() for overdue", formula.contains("'Subscriptions'!${expectedDateCol}4:$expectedDateCol<TODAY()"))
+        assertTrue("Formula must clearly mark overdue", formula.contains("Overdue"))
         assertTrue("Formula must filter by active using column $expectedActiveCol", formula.contains("'Subscriptions'!${expectedActiveCol}4:$expectedActiveCol=TRUE"))
         assertTrue("Formula must include name column $expectedNameCol", formula.contains("'Subscriptions'!${expectedNameCol}4:$expectedNameCol"))
 
