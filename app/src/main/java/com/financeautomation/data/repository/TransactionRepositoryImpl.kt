@@ -2403,43 +2403,62 @@ class TransactionRepositoryImpl(
                 try {
                     if (waitsForUnfinishedPlan(item)) continue
                     if (item.operationType == SyncQueueEntity.OP_CONFIG_PUSH) {
-                    val configRes = syncConfigUseCase?.push()
-                    val targetSheetId = reconcileSpreadsheetId() ?: preferencesRepository?.getSpreadsheetIdSync()
-                    if (!targetSheetId.isNullOrBlank()) {
-                        try {
-                            resolveSubscriptionsSheetSyncCoordinator()?.mirrorToSheet(targetSheetId)
-                        } catch (e: Exception) {
-                            if (e is CancellationException) throw e
-                            Diagnostics.record("TransactionRepository", "mirrorSubscriptions: ${e.javaClass.simpleName}")
-                        }
-                        try {
-                            resolveTripsSheetSyncCoordinator()?.mirrorToSheet(targetSheetId)
-                        } catch (e: Exception) {
-                            if (e is CancellationException) throw e
-                            Diagnostics.record("TransactionRepository", "mirrorTrips: ${e.javaClass.simpleName}")
-                        }
-                    }
-                    if (configRes is Result.Success) {
-                        syncQueueDao.deleteById(item.id)
-                        syncedCount++
-                    } else if (configRes is Result.Error) {
-                        val err = configRes.exception
-                        if (isTransportOrServerError(err)) {
-                            val isTransient = isTransientNetworkFailure(err)
-                            val newRetries = if (isTransient) item.retryCount else item.retryCount + 1
-                            if (newRetries >= MAX_SYNC_RETRIES) {
-                                syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_FAILED, newRetries)
-                            } else {
-                                syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_PENDING, newRetries)
+                        val configRes = syncConfigUseCase?.push() ?: Result.Success(Unit)
+                        val targetSheetId = reconcileSpreadsheetId() ?: preferencesRepository?.getSpreadsheetIdSync()
+                        var mirrorSubsErr: Throwable? = null
+                        var mirrorTripsErr: Throwable? = null
+                        if (!targetSheetId.isNullOrBlank()) {
+                            try {
+                                val subRes = resolveSubscriptionsSheetSyncCoordinator()?.mirrorToSheet(targetSheetId)
+                                if (subRes is Result.Error) {
+                                    mirrorSubsErr = subRes.exception
+                                }
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                Diagnostics.record("TransactionRepository", "mirrorSubscriptions: ${e.javaClass.simpleName}")
+                                mirrorSubsErr = e
                             }
-                            st.transportFailure = true
-                            break
-                        } else {
-                            syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_FAILED, MAX_SYNC_RETRIES)
+                            try {
+                                val tripRes = resolveTripsSheetSyncCoordinator()?.mirrorToSheet(targetSheetId)
+                                if (tripRes is Result.Error) {
+                                    mirrorTripsErr = tripRes.exception
+                                }
+                            } catch (e: Exception) {
+                                if (e is CancellationException) throw e
+                                Diagnostics.record("TransactionRepository", "mirrorTrips: ${e.javaClass.simpleName}")
+                                mirrorTripsErr = e
+                            }
                         }
+                        val effectiveRes = if (configRes is Result.Error) {
+                            configRes
+                        } else if (mirrorSubsErr != null) {
+                            Result.Error(mirrorSubsErr as? Exception ?: Exception(mirrorSubsErr))
+                        } else if (mirrorTripsErr != null) {
+                            Result.Error(mirrorTripsErr as? Exception ?: Exception(mirrorTripsErr))
+                        } else {
+                            Result.Success(Unit)
+                        }
+                        if (effectiveRes is Result.Success) {
+                            syncQueueDao.deleteById(item.id)
+                            syncedCount++
+                        } else if (effectiveRes is Result.Error) {
+                            val err = effectiveRes.exception
+                            if (isTransportOrServerError(err)) {
+                                val isTransient = isTransientNetworkFailure(err)
+                                val newRetries = if (isTransient) item.retryCount else item.retryCount + 1
+                                if (newRetries >= MAX_SYNC_RETRIES) {
+                                    syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_FAILED, newRetries)
+                                } else {
+                                    syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_PENDING, newRetries)
+                                }
+                                st.transportFailure = true
+                                break
+                            } else {
+                                syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_FAILED, MAX_SYNC_RETRIES)
+                            }
+                        }
+                        continue
                     }
-                    continue
-                }
 
                 if (item.operationType == SyncQueueEntity.OP_LOG_CREDIT ||
                     item.operationType == SyncQueueEntity.OP_VOID_INFLOW ||

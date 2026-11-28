@@ -79,11 +79,23 @@ class SubscriptionsViewModel(
                     val subCycleDays = activeOpenCycles
                         .filter { it.cycle.subscriptionId == sub.id }
                         .map { it.cycle.dueEpochDay }
+                    val resolvedCycles = runCatching {
+                        subscriptionRepository.getCyclesInWindow(
+                            fromEpochDay = sub.anchorEpochDay,
+                            toEpochDay = today + 365
+                        ).filter {
+                            it.cycle.subscriptionId == sub.id && (
+                                it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.PAID ||
+                                it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.SKIPPED
+                            )
+                        }.map { it.cycle.dueEpochDay }.toSet()
+                    }.getOrDefault(emptySet())
                     val targetDay = com.financeautomation.domain.usecase.SubscriptionNextDueCalculator.calculateNextDueEpochDay(
                         sub = sub,
                         openCycleEpochDays = subCycleDays,
                         todayEpochDay = today,
-                        scheduleUseCase = schedule
+                        scheduleUseCase = schedule,
+                        resolvedCycleEpochDays = resolvedCycles
                     )
                     sub.id to targetDay
                 }.filterValues { it != null }.mapValues { it.value!! }
