@@ -86,6 +86,7 @@ fun IncomeReturnFlowSheet(
     companions: List<Companion>,
     openDebts: List<OpenDebtItem>,
     preselectedFriend: String? = null,
+    prefill: IncomePrefill? = null,
     onPersonChanged: (String) -> Unit,
     onBack: () -> Unit,
     onDismiss: () -> Unit,
@@ -93,11 +94,14 @@ fun IncomeReturnFlowSheet(
     onKeyboardFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var amountText by rememberSaveable { mutableStateOf("") }
+    // The captured values load a moment after the form opens, so they are keyed on the capture
+    var amountText by rememberSaveable(prefill?.captureId) { mutableStateOf(prefill?.amountText.orEmpty()) }
     val defaultAccount = accounts.firstOrNull { it.isDefault }?.name ?: accounts.firstOrNull()?.name ?: CategoryConstants.ACCOUNT_OTHER
-    var selectedAccount by rememberSaveable { mutableStateOf(defaultAccount) }
+    var selectedAccount by rememberSaveable(prefill?.captureId) {
+        mutableStateOf(prefill?.account ?: defaultAccount)
+    }
 
-    LaunchedEffect(accounts) {
+    LaunchedEffect(accounts, prefill?.captureId) {
         if (accounts.isNotEmpty()) {
             val hasValidSelection = accounts.any { it.name.equals(selectedAccount, ignoreCase = true) }
             if (!hasValidSelection) {
@@ -112,8 +116,10 @@ fun IncomeReturnFlowSheet(
     val inflowOptions = remember { InflowOption.values().toList() }
     var selectedOption by rememberSaveable { mutableStateOf(InflowOption.INCOME) }
 
-    var settlerName by remember(preselectedFriend) { mutableStateOf(preselectedFriend ?: "") }
-    var reasonText by rememberSaveable { mutableStateOf("") }
+    var settlerName by remember(preselectedFriend, prefill?.captureId) {
+        mutableStateOf(preselectedFriend ?: prefill?.sender.orEmpty())
+    }
+    var reasonText by rememberSaveable(prefill?.captureId) { mutableStateOf(prefill?.note.orEmpty()) }
 
     LaunchedEffect(preselectedFriend) {
         if (!preselectedFriend.isNullOrBlank()) {

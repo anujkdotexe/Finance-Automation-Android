@@ -219,6 +219,12 @@ class OverlayController(
                             )
                         )
 
+                val incomePrefill = (request as? OverlayRequest.Capture)?.let {
+                    com.financeautomation.presentation.flows.IncomePrefill.from(
+                        pendingCaptureDaoProvider().getById(it.captureId)
+                    )
+                }
+
                 val initialScreen = when (request) {
                     is OverlayRequest.ChooseAction -> if (locked) { viewModel.setManualMode(); OverlayFlowScreen.EXPENSE } else OverlayFlowScreen.MENU
                     is OverlayRequest.Capture -> {
@@ -290,6 +296,7 @@ class OverlayController(
                                         activeTripTag = activeTripTag,
                                         tripSummary = tripSummary,
                                         openDebts = openDebtsState.value,
+                                        incomePrefill = incomePrefill,
                                         onPersonChanged = ::loadOpenDebtsForPerson,
                                         onConfirmExpense = {
                                             if (!isSubmittingExpense.compareAndSet(false, true)) return@OverlayContentHost
@@ -328,7 +335,10 @@ class OverlayController(
                                         },
                                         onConfirmIncome = { amount, account, inflowType, settler, reason, explicitRefs ->
                                             val capId = currentCaptureId
-                                            actionDispatcher.confirmIncome(amount, account, inflowType, settler, reason, explicitRefs) { success ->
+                                            actionDispatcher.confirmIncome(
+                                                amount, account, inflowType, settler, reason, explicitRefs,
+                                                receivedAt = incomePrefill?.takeIf { it.captureId == capId }?.timestamp
+                                            ) { success ->
                                                 if (success && capId != null) {
                                                     mainScope.launch(ioDispatcher) {
                                                         try {
