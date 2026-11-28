@@ -63,7 +63,7 @@ interface SyncQueueDao {
     @Query("UPDATE sync_queue SET status = :status, retryCount = retryCount + :retryIncrement, lastErrorKind = :kind, lastErrorDetail = :detail WHERE id = :id")
     suspend fun updateStatusError(id: Long, status: String, retryIncrement: Int, kind: String?, detail: String?)
 
-    @Query("UPDATE sync_queue SET status = 'PENDING', retryCount = 0, lastErrorKind = NULL, lastErrorDetail = NULL, planJson = NULL WHERE id = :id")
+    @Query("UPDATE sync_queue SET status = 'PENDING', retryCount = 0, lastErrorKind = NULL, lastErrorDetail = NULL WHERE id = :id")
     suspend fun resetQueueItem(id: Long)
 
     @Query("UPDATE sync_queue SET status = 'PENDING' WHERE status = 'FAILED' AND retryCount < 8 AND lastErrorKind IN ('NO_NETWORK', 'RATE_LIMITED', 'SERVER_BUSY')")
