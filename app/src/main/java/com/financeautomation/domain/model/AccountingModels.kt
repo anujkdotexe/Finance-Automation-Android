@@ -102,7 +102,10 @@ data class AccountingPlan(
     val unmatched: Boolean = false,
     val message: String = "",
     /** The workbook the rows are in, when that is not the workbook of the entry's own date. Kept on this device. */
-    val workbookId: String? = null
+    val workbookId: String? = null,
+    val sourceWorkbookId: String? = null,
+    val nextWorkbookId: String? = null,
+    val nextYear: Int? = null
 )
 
 /**
