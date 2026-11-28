@@ -1996,13 +1996,21 @@ open class GoogleSheetsClient(
     }
 
     /**
-     * Writes all subscriptions into the Subscriptions tab ('Subscriptions'!A4:L).
+     * Writes all subscriptions into the Subscriptions tab ('Subscriptions'!A4:P).
      */
     open suspend fun writeSubscriptionsTab(
         spreadsheetId: String,
         subscriptions: List<Subscription>,
         accounts: List<String> = emptyList(),
         year: Int? = null
+    ): Result<Unit> = writeSubscriptionsTab(spreadsheetId, subscriptions, accounts, year, emptyMap())
+
+    open suspend fun writeSubscriptionsTab(
+        spreadsheetId: String,
+        subscriptions: List<Subscription>,
+        accounts: List<String> = emptyList(),
+        year: Int? = null,
+        nextDueEpochDays: Map<String, Long?> = emptyMap()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val tabsResult = getSheetTabsWithIds(spreadsheetId)
@@ -2023,7 +2031,8 @@ open class GoogleSheetsClient(
                 SheetProvisioner.buildSubscriptionRowValues(
                     sub = sub,
                     row1BasedIndex = idx + SheetSchemaConstants.SUBSCRIPTIONS_DATA_START_ROW_INDEX + 1,
-                    year = resolvedYear
+                    year = resolvedYear,
+                    calculatedNextDueEpochDay = nextDueEpochDays[sub.id]
                 )
             }
 

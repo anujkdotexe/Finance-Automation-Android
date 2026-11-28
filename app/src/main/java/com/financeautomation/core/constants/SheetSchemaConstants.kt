@@ -195,8 +195,8 @@ object SheetSchemaConstants {
     const val SUBSCRIPTIONS_TAB_NAME: String = "Subscriptions"
     const val SUBSCRIPTIONS_HEADER_ROW_INDEX: Int = 2 // Row 3
     const val SUBSCRIPTIONS_DATA_START_ROW_INDEX: Int = 3 // Row 4
-    const val SUBSCRIPTIONS_COLUMN_COUNT: Int = 15
-    const val SUBSCRIPTIONS_RANGE: String = "A4:O"
+    const val SUBSCRIPTIONS_COLUMN_COUNT: Int = 16
+    const val SUBSCRIPTIONS_RANGE: String = "A4:P"
 
     const val COL_INDEX_SUB_NAME: Int = 0
     const val COL_INDEX_SUB_AMOUNT: Int = 1
@@ -213,6 +213,7 @@ object SheetSchemaConstants {
     const val COL_INDEX_SUB_CLOSED_DATE: Int = 12
     const val COL_INDEX_SUB_PAID_IN_TOTAL: Int = 13
     const val COL_INDEX_SUB_ID: Int = 14
+    const val COL_INDEX_SUB_CALCULATED_NEXT_DUE: Int = 15
 
     const val COL_LETTER_SUB_NAME: String = "A"
     const val COL_LETTER_SUB_AMOUNT: String = "B"
@@ -229,6 +230,7 @@ object SheetSchemaConstants {
     const val COL_LETTER_SUB_CLOSED_DATE: String = "M"
     const val COL_LETTER_SUB_PAID_IN_TOTAL: String = "N"
     const val COL_LETTER_SUB_ID: String = "O"
+    const val COL_LETTER_SUB_CALCULATED_NEXT_DUE: String = "P"
 
     // Trips Tab Constants
     const val TRIPS_TAB_NAME: String = "Trips"

@@ -2413,7 +2413,8 @@ object SheetProvisioner {
     fun buildSubscriptionRowValues(
         sub: Subscription,
         row1BasedIndex: Int,
-        year: Int
+        year: Int,
+        calculatedNextDueEpochDay: Long? = null
     ): List<Any?> {
         val anchorDateSerial: Any = try {
             com.financeautomation.core.utils.DateSerialUtils.toDateSerial(
@@ -2440,6 +2441,15 @@ object SheetProvisioner {
             }
         }
         val paidInTotalFormula = DashboardFormulaBuilder.buildPaidThisYearFormula(year, row1BasedIndex)
+        val calculatedNextDueSerial: Any = calculatedNextDueEpochDay?.let {
+            try {
+                com.financeautomation.core.utils.DateSerialUtils.toDateSerial(
+                    java.time.LocalDate.ofEpochDay(it)
+                )
+            } catch (_: Exception) {
+                ""
+            }
+        } ?: ""
 
         return listOf(
             sub.name,
@@ -2456,7 +2466,8 @@ object SheetProvisioner {
             lastPaidDateFormula,
             closedDateSerial,
             paidInTotalFormula,
-            sub.id
+            sub.id,
+            calculatedNextDueSerial
         )
     }
 
@@ -2581,7 +2592,7 @@ object SheetProvisioner {
             "Name", "Expected Amount (₹)", "Frequency", "Due Date",
             "Default Account", "Active", "Note", "Keywords",
             "Per Month (₹)", "Paid This Month (₹)", "Paid This Year (₹)", "Last Paid Date",
-            "Closed Date", "Paid in Total (₹)", "Subscription ID"
+            "Closed Date", "Paid in Total (₹)", "Subscription ID", "Calculated Next Due"
         )
         val row3Values = headers.map { header ->
             mapOf(
@@ -2610,7 +2621,7 @@ object SheetProvisioner {
         val widths = listOf(
             0 to 160, 1 to 130, 2 to 100, 3 to 110, 4 to 120,
             5 to 80, 6 to 150, 7 to 150, 8 to 120, 9 to 140, 10 to 140, 11 to 120,
-            12 to 110, 13 to 140, 14 to 130
+            12 to 110, 13 to 140, 14 to 130, 15 to 120
         )
         widths.forEach { (colIdx, px) ->
             requests.add(
@@ -2643,8 +2654,10 @@ object SheetProvisioner {
         requests.add(createNumberFormatRequest(sheetId, 12, 13, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
         // Paid in Total: Col N (13) -> CURRENCY
         requests.add(createNumberFormatRequest(sheetId, 13, 14, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        // Calculated Next Due: Col P (15) -> DATE with blank on zero
+        requests.add(createNumberFormatRequest(sheetId, 15, 16, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
 
-        // Hide Subscription ID (Col O, index 14)
+        // Hide Subscription ID and Calculated Next Due (Col O and Col P, index 14 to 16)
         requests.add(
             mapOf(
                 "updateDimensionProperties" to mapOf(
@@ -2652,7 +2665,7 @@ object SheetProvisioner {
                         "sheetId" to sheetId,
                         "dimension" to "COLUMNS",
                         "startIndex" to SheetSchemaConstants.COL_INDEX_SUB_ID,
-                        "endIndex" to SheetSchemaConstants.COL_INDEX_SUB_ID + 1
+                        "endIndex" to SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1
                     ),
                     "properties" to mapOf("hiddenByUser" to true),
                     "fields" to "hiddenByUser"
@@ -2935,6 +2948,20 @@ object SheetProvisioner {
             "endColumnIndex" to 14
         )
         return listOf(
+            // Ensure grid has all columns including Calculated Next Due (Col P)
+            mapOf(
+                "updateSheetProperties" to mapOf(
+                    "properties" to mapOf(
+                        "sheetId" to sheetId,
+                        "gridProperties" to mapOf(
+                            "rowCount" to 500,
+                            "columnCount" to SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT,
+                            "frozenRowCount" to 3
+                        )
+                    ),
+                    "fields" to "gridProperties(rowCount,columnCount,frozenRowCount)"
+                )
+            ),
             mapOf("unmergeCells" to mapOf("range" to bannerRange)),
             mapOf("mergeCells" to mapOf("range" to bannerRange, "mergeType" to "MERGE_ALL")),
             mapOf(
@@ -2975,6 +3002,49 @@ object SheetProvisioner {
                         )
                     ),
                     "fields" to "userEnteredValue,userEnteredFormat"
+                )
+            ),
+            // Header for Column P (Calculated Next Due) at Row 3 (index 2)
+            mapOf(
+                "updateCells" to mapOf(
+                    "start" to mapOf(
+                        "sheetId" to sheetId,
+                        "rowIndex" to 2,
+                        "columnIndex" to SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE
+                    ),
+                    "rows" to listOf(
+                        mapOf(
+                            "values" to listOf(
+                                mapOf(
+                                    "userEnteredValue" to mapOf("stringValue" to "Calculated Next Due"),
+                                    "userEnteredFormat" to mapOf(
+                                        "backgroundColor" to headerSlateBg,
+                                        "textFormat" to mapOf("fontSize" to 9, "bold" to true, "foregroundColor" to whiteColor),
+                                        "horizontalAlignment" to "CENTER",
+                                        "verticalAlignment" to "MIDDLE",
+                                        "wrapStrategy" to "WRAP",
+                                        "borders" to thinBorders()
+                                    )
+                                )
+                            )
+                        )
+                    ),
+                    "fields" to "userEnteredValue,userEnteredFormat"
+                )
+            ),
+            // Number format for Column P (15..16) as DATE with blank on zero
+            createNumberFormatRequest(sheetId, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1, "DATE", "yyyy-mm-dd;;", "CENTER", 500),
+            // Hide columns 14..16 (Subscription ID and Calculated Next Due)
+            mapOf(
+                "updateDimensionProperties" to mapOf(
+                    "range" to mapOf(
+                        "sheetId" to sheetId,
+                        "dimension" to "COLUMNS",
+                        "startIndex" to SheetSchemaConstants.COL_INDEX_SUB_ID,
+                        "endIndex" to SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1
+                    ),
+                    "properties" to mapOf("hiddenByUser" to true),
+                    "fields" to "hiddenByUser"
                 )
             ),
             // Clear existing data validations on Subscriptions tab (Frequency, Default Account, Active)
