@@ -85,7 +85,11 @@ class ConfigSheetManager(
                 )
                 val batchRes = googleSheetsClient.batchUpdate(spreadsheetId, addSheetRequest)
                 if (batchRes is Result.Error) {
-                    return@withContext Result.Error(batchRes.exception)
+                    // Two syncs can both find the tab missing. If it is there now, the other one made it
+                    val now = googleSheetsClient.getSheetMetadata(spreadsheetId)
+                    if (now !is Result.Success || !now.data.contains(CONFIG_TAB_NAME)) {
+                        return@withContext Result.Error(batchRes.exception)
+                    }
                 }
             } else {
                 // A Config tab made by an older build has 50 rows; grow it so a larger mirror can be written

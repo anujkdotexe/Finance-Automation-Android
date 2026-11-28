@@ -79,8 +79,9 @@ class RegenerateDashboardUseCase(
         /**
          * Raise this whenever a formula, header or format the app owns changes, so existing workbooks get it.
          * 2: the trip rows' formulas are refreshed too; devices marked with 1 run the upgrade again.
+         * 3: the Next due formula is written again, after the column it reads exists.
          */
-        const val FORMULA_VERSION: Int = 2
+        const val FORMULA_VERSION: Int = 3
 
         /** Local to this device: which formula version the workbook was last given. */
         fun versionKey(spreadsheetId: String): String = "key_dashboard_formula_version_$spreadsheetId"
