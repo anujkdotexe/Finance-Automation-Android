@@ -22,15 +22,18 @@ class RegenerateDashboardUseCase(
 ) {
 
     /**
-     * Brings an existing workbook's Dashboard to the current formulas once. Only formulas, headers and formats are
-     * written, never ledger rows. The version is recorded only after the write succeeded, so a failed attempt is
+     * Brings an existing workbook's Dashboard and trip rows to the current formulas once. Only formulas, headers and
+     * formats are written, never ledger rows or trip data. The version is recorded only after the write succeeded, so a failed attempt is
      * simply made again. True when this call upgraded the workbook.
      */
     suspend fun upgradeIfNeeded(spreadsheetId: String): Result<Boolean> = withContext(ioDispatcher) {
         try {
             val applied = preferencesRepository.getPreference(versionKey(spreadsheetId))?.toIntOrNull() ?: 0
             // Without categories the category table would be rewritten empty, so wait until they are there
-            if (applied >= FORMULA_VERSION || categoryRepository.getAllCategories(includeArchived = true).isEmpty()) {
+            if (applied >= FORMULA_VERSION ||
+                preferencesRepository.getPreference(PreferencesRepository.keyConfigPullPending(spreadsheetId)) != null ||
+                categoryRepository.getAllCategories(includeArchived = true).isEmpty()
+            ) {
                 return@withContext Result.Success(false)
             }
             when (val result = invoke(spreadsheetId)) {
@@ -56,6 +59,10 @@ class RegenerateDashboardUseCase(
             }
 
             val categories = categoryRepository.getAllCategories(includeArchived = true)
+            // Forgotten first: a rewrite that fails part way, from Repair too, is then made again by the upgrade
+            if (preferencesRepository.getPreference(versionKey(spreadsheetId)) != null) {
+                preferencesRepository.setPreference(versionKey(spreadsheetId), null, isDirty = false)
+            }
             val result = dashboardRemoteGateway.regenerateDashboard(spreadsheetId, categories)
             if (result is Result.Success) {
                 preferencesRepository.setPreference(versionKey(spreadsheetId), FORMULA_VERSION.toString(), isDirty = false)
@@ -69,8 +76,11 @@ class RegenerateDashboardUseCase(
     }
 
     companion object {
-        /** Raise this whenever a Dashboard formula, header or format changes, so existing workbooks get it. */
-        const val FORMULA_VERSION: Int = 1
+        /**
+         * Raise this whenever a formula, header or format the app owns changes, so existing workbooks get it.
+         * 2: the trip rows' formulas are refreshed too; devices marked with 1 run the upgrade again.
+         */
+        const val FORMULA_VERSION: Int = 2
 
         /** Local to this device: which formula version the workbook was last given. */
         fun versionKey(spreadsheetId: String): String = "key_dashboard_formula_version_$spreadsheetId"

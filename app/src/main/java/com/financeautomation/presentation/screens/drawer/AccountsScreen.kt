@@ -630,31 +630,28 @@ private fun AccountListItem(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false }
             ) {
-                if (isLocked) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.accounts_system_locked)) },
-                        onClick = { menuExpanded = false },
-                        enabled = false
-                    )
-                } else {
-                    if (!isDefault) {
-                        DropdownMenuItem(
+                accountMenuActions(isLocked, isDefault, transactionCount).forEach { action ->
+                    when (action) {
+                        AccountMenuAction.SYSTEM_LOCKED -> DropdownMenuItem(
+                            text = { Text(stringResource(R.string.accounts_system_locked)) },
+                            onClick = { menuExpanded = false },
+                            enabled = false
+                        )
+                        AccountMenuAction.SET_DEFAULT -> DropdownMenuItem(
                             text = { Text(stringResource(R.string.accounts_set_default)) },
                             onClick = {
                                 menuExpanded = false
                                 onSetDefault()
                             }
                         )
-                    }
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.accounts_menu_rename)) },
-                        onClick = {
-                            menuExpanded = false
-                            onEdit()
-                        }
-                    )
-                    if (!isDefault) {
-                        DropdownMenuItem(
+                        AccountMenuAction.RENAME -> DropdownMenuItem(
+                            text = { Text(stringResource(R.string.accounts_menu_rename)) },
+                            onClick = {
+                                menuExpanded = false
+                                onEdit()
+                            }
+                        )
+                        AccountMenuAction.ARCHIVE -> DropdownMenuItem(
                             text = {
                                 Text(
                                     text = stringResource(R.string.accounts_archive),
@@ -666,9 +663,7 @@ private fun AccountListItem(
                                 onArchive()
                             }
                         )
-                    }
-                    if (!isDefault && transactionCount == 0) {
-                        DropdownMenuItem(
+                        AccountMenuAction.DELETE -> DropdownMenuItem(
                             text = {
                                 Text(
                                     text = "Delete",

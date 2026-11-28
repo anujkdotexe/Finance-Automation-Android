@@ -282,7 +282,8 @@ class SyncBaseHashAndDiagnosticFallbackTest {
             spreadsheetId: String,
             subscriptions: List<Subscription>,
             accounts: List<String>,
-            year: Int?
+            year: Int?,
+            nextDueEpochDays: Map<String, Long?>
         ): Result<Unit> {
             lastWrittenSubscriptions = subscriptions
             return Result.Success(Unit)

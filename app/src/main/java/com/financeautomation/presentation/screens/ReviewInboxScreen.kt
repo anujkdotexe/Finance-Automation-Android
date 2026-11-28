@@ -175,7 +175,7 @@ fun ReviewInboxContent(
         SyncStatusLine(
             waitingCount = 0,
             failedCount = state.failedQueueItems.size,
-            lastSyncedText = stringResource(R.string.sync_synced_recent),
+            lastSyncTimestamp = state.lastSyncTimestamp,
             modifier = Modifier.padding(horizontal = FinanceTheme.spacing.l, vertical = FinanceTheme.spacing.s)
         )
 

@@ -64,6 +64,8 @@ class SyncHarness(
             method.name == "isOnboardingAccountsSeen" -> preferences[PreferencesRepository.KEY_ONBOARDING_ACCOUNTS_SEEN] == "true"
             method.name == "setOnboardingAccountsSeen" -> { preferences[PreferencesRepository.KEY_ONBOARDING_ACCOUNTS_SEEN] = (args!![0] as Boolean).toString(); null }
             method.name == "getSubscriptionReminderTime" -> flowOf("21:00")
+            method.name == "getLastSyncTimestampSync" -> preferences["last_sync_timestamp"]?.toLongOrNull()
+            method.name == "setLastSyncTimestamp" -> { preferences["last_sync_timestamp"] = (args!![0] as Long).toString(); null }
             method.name == "getSpreadsheetIdSync" || method.name == "getSpreadsheetIdForYearSync" -> "test_sheet_id"
             Flow::class.java.isAssignableFrom(method.returnType) -> flowOf<Any?>(null)
             method.returnType == java.lang.Boolean.TYPE -> false

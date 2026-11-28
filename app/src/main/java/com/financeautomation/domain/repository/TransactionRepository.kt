@@ -72,6 +72,9 @@ interface TransactionRepository {
      */
     fun consumeLastVoidBlockReason(): com.financeautomation.domain.model.VoidDecision.BlockReason? = null
 
+    /** Consumes the source month name if the last void was blocked because it was a carried copy. */
+    fun consumeLastVoidBlockedSourceMonth(): String? = null
+
     /** True once if the last accepted void also voided a debt, so it must not be undone by restoring the expense alone. */
     fun consumeLastVoidIncludedDebt(): Boolean = false
 

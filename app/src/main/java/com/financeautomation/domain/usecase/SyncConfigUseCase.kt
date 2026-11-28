@@ -195,7 +195,7 @@ open class SyncConfigUseCase(
                             )
                         }
                     }
-                    ConfigConstants.TYPE_PREF -> {
+                    ConfigConstants.TYPE_PREF, "preference" -> {
                         if (ConfigConstants.isSyncedPref(row.key)) {
                             localGateway.applyRemotePreference(
                                 key = row.key,
@@ -229,6 +229,16 @@ open class SyncConfigUseCase(
 
             val deviceId = preferencesRepository.getOrCreateDeviceId()
             val dirty = localGateway.getDirtySnapshot()
+            val flagKey = "config_local_only_cleaned_$spreadsheetId"
+            val alreadyCleaned = preferencesRepository.getPreference(flagKey) == "true"
+            if (dirty.isEmpty && alreadyCleaned) {
+                return@safeCall
+            }
+            if (!alreadyCleaned) {
+                val clearRes = configRepository.clearLocalOnlyRows(spreadsheetId)
+                if (clearRes is Result.Error) throw clearRes.exception
+                preferencesRepository.setPreference(flagKey, "true")
+            }
             if (dirty.isEmpty) {
                 return@safeCall
             }
@@ -319,7 +329,7 @@ open class SyncConfigUseCase(
                 )
             }
 
-            dirty.preferences.forEach {
+            dirty.preferences.filter { ConfigConstants.isSyncedPref(it.key) }.forEach {
                 dirtyRows.add(
                     ConfigRow(
                         type = ConfigConstants.TYPE_PREF,

@@ -50,6 +50,7 @@ data class ReviewInboxUiState(
     val isLoading: Boolean = false,
     val selectedTransaction: Transaction? = null,
     val openQuickLogCaptureId: String? = null,
+    val lastSyncTimestamp: Long? = null,
     val userMessage: UiText? = null,
     val errorMessage: UiText? = null
 ) {
@@ -132,6 +133,16 @@ class ReviewInboxViewModel(
         observeCaptures()
         observeSubscriptionsDue()
         loadHintDismissed()
+        observeLastSyncTimestamp()
+    }
+
+    private fun observeLastSyncTimestamp() {
+        val prefs = preferencesRepository ?: return
+        viewModelScope.launch(ioDispatcher) {
+            prefs.getLastSyncTimestamp().collect { timestamp ->
+                _uiState.update { it.copy(lastSyncTimestamp = timestamp) }
+            }
+        }
     }
 
     private fun loadHintDismissed() {
@@ -565,7 +576,12 @@ class ReviewInboxViewModel(
         Diagnostics.record("ReviewInboxViewModel", "void_failed: ${SyncErrorKind.safeCode("review void", result.throwable)} ${PrivacyScrubber.scrub(result.message.orEmpty())}")
         val blocked = result.throwable as? com.financeautomation.domain.model.VoidBlockedException
         val message = if (blocked != null) {
-            UiText.res(com.financeautomation.presentation.components.VoidDialogUtils.blockMessageResId(blocked.reason))
+            val src = blocked.sourceMonth
+            if (src != null && blocked.reason == com.financeautomation.domain.model.VoidDecision.BlockReason.CARRIED_COPY) {
+                UiText.res(R.string.void_blocked_carried_copy, src)
+            } else {
+                UiText.res(com.financeautomation.presentation.components.VoidDialogUtils.blockMessageResId(blocked.reason))
+            }
         } else {
             UiText.dynamic(SyncErrorKind.formatUserMessage("review void", result.throwable))
         }

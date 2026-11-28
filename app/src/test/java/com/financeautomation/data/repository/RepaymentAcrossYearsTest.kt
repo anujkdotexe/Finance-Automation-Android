@@ -107,6 +107,7 @@ class RepaymentAcrossYearsTest {
                 lineageDao = lDao,
                 transactionDao = tDao,
                 payableDao = pDao,
+                previousWorkbookIdProvider = { year -> ids[year] },
                 nextWorkbookIdProvider = { year -> ids[year] },
                 clock = { now }
             ),
@@ -151,8 +152,19 @@ class RepaymentAcrossYearsTest {
 
     private suspend fun iOwe(): Double = pDao.getPending().sumOf { it.amountIOwe }
 
-    private fun excessRows(): Int = new.grid.getValue("Jan27").keys.filter { it >= 4 }
-        .count { new.cell("Jan27", it, "AD").isNotBlank() }
+    private fun FakeSheetApplier.debitRows(tab: String): List<Int> =
+        grid.getValue(tab).keys.filter { it >= 4 && cell(tab, it, "AD").isNotBlank() }
+
+    /** The leftover is a December row of the old year, and what the friend owes for it is open once, in January. */
+    private fun assertLeftoverSpentInDecemberAndOwedInJanuary(amount: Double) {
+        val spent = old.debitRows("Dec26").single()
+        assertEquals(amount, old.cell("Dec26", spent, "J").toDouble(), 0.001)
+        assertEquals("Carried Fwd", old.cell("Dec26", spent, "K"))
+        val copy = new.debitRows("Jan27").single()
+        assertEquals(amount, new.cell("Jan27", copy, "J").toDouble(), 0.001)
+        assertEquals("Pending", new.cell("Jan27", copy, "K"))
+        assertTrue(new.cell("Jan27", copy, "D").startsWith("[Carried from Dec26]"))
+    }
 
     @Test
     fun aDecemberRepaymentGoesToTheDebtCarriedIntoTheNewYear() = runBlocking {
@@ -170,21 +182,22 @@ class RepaymentAcrossYearsTest {
     }
 
     @Test
-    fun aSavedPlanForTheNewYearIsSentAgainThereAndItsNewRowIsAddedOnce() = runBlocking {
+    fun aSavedPlanAcrossTheYearsIsSentAgainAndItsLeftoverRowIsAddedOnce() = runBlocking {
         carriedIntoTheNewYear()
-        val oldBefore = old.contents()
         repo.logRepayment("Riya", 600.0, null, paid)
-        // The first write adds the excess row, the second one is the repayment itself
-        new.failValueWrite(2, applied = false)
+        // The leftover row is written to the old year first, then the repayment fails in the new year
+        new.failValueWrite(1, applied = false)
         sync()
         assertTrue(new.faultWasHit())
 
         sync()
+        sync() // the queued carry
+        assertEquals(emptyList<String>(), queue().map { "${it.operationType} ${it.status} ${it.lastErrorKind} ${it.lastErrorDetail}" })
 
         assertEquals(0.0, new.cell("Jan27", 4, "AA").toDouble(), 0.001)
         assertEquals("Repaid", new.cell("Jan27", 4, "AC"))
-        assertEquals(1, excessRows())
-        assertEquals(oldBefore, old.contents())
+        assertEquals("Carried Fwd", old.cell("Dec26", 4, "AC"))
+        assertLeftoverSpentInDecemberAndOwedInJanuary(100.0)
         assertTrue(queue().isEmpty())
     }
 
@@ -192,13 +205,15 @@ class RepaymentAcrossYearsTest {
     fun aNewYearRepaymentThatFullyArrivedIsFinishedOnce() = runBlocking {
         carriedIntoTheNewYear()
         repo.logRepayment("Riya", 600.0, null, paid)
-        new.failValueWrite(2, applied = true)
+        new.failValueWrite(1, applied = true)
         sync()
         assertTrue(new.faultWasHit())
 
         sync()
+        sync() // the queued carry
+        assertEquals(emptyList<String>(), queue().map { "${it.operationType} ${it.status} ${it.lastErrorKind} ${it.lastErrorDetail}" })
 
-        assertEquals(1, excessRows())
+        assertLeftoverSpentInDecemberAndOwedInJanuary(100.0)
         assertTrue(queue().isEmpty())
     }
 

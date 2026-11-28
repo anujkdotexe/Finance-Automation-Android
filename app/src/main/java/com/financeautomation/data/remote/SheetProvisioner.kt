@@ -117,6 +117,9 @@ object SheetProvisioner {
     /** Rupee pattern exactly as in the live iOS workbook (no quotes around the sign). */
     const val CURRENCY_PATTERN: String = "₹#,##0"
 
+    /** Label for the refunds row in the Insights band (Column U), placed below chart range. */
+    const val REFUNDS_ROW_LABEL = "Refunds (not charted)"
+
     /** Text style (Google Sans, bold or italic as given, centered) for the blank cells of a title band row. */
     private fun bandStyleRequest(
         sheetId: Int,
@@ -1492,7 +1495,8 @@ object SheetProvisioner {
     fun buildInsightsBandRequests(
         dashboardSheetId: Int,
         displayCategories: List<String>,
-        year: Int
+        year: Int,
+        previousInsightsEndRow: Int? = null
     ): List<Map<String, Any?>> {
         val requests = mutableListOf<Map<String, Any?>>()
         // 13. Insights Band (Rows 64 to 90) - Single-Slice Trip Rule
@@ -1559,14 +1563,24 @@ object SheetProvisioner {
         // so the refunds row is written below the chart range and is not charted.
         val insightsCount = insightsCategories.size + 1
 
-        // Clear the whole Insights data area first so rows from an earlier, longer category list do not stay.
+        val refundsSliceRowNum = 65 + maxOf(10, insightsCount) + 1
+        val currentEndRowIndex = refundsSliceRowNum
+
+        val clearEndRowIndex = if (previousInsightsEndRow != null) {
+            maxOf(currentEndRowIndex, previousInsightsEndRow)
+        } else {
+            currentEndRowIndex
+        }
+
+        // Clear only the Insights data area (and any old Insights rows if previously longer),
+        // without touching unowned rows beyond Insights.
         requests.add(
             mapOf(
                 "updateCells" to mapOf(
                     "range" to mapOf(
                         "sheetId" to dashboardSheetId,
                         "startRowIndex" to 64,
-                        "endRowIndex" to 90,
+                        "endRowIndex" to clearEndRowIndex,
                         "startColumnIndex" to 20,
                         "endColumnIndex" to 22
                     ),
@@ -1653,13 +1667,12 @@ object SheetProvisioner {
 
         // Refunds Slice row (subtracts refund inflows from Table 2 to maintain parity with Burn KPI)
         // Placed one row below the last charted row (the chart range is at least 10 rows) so it is never plotted.
-        val refundsSliceRowNum = 65 + maxOf(10, insightsCount) + 1
         requests.add(
             createCellRequest(
                 sheetId = dashboardSheetId,
                 rowIndex = refundsSliceRowNum - 1,
                 colIndex = 20,
-                value = mapOf("stringValue" to "Refunds (not charted)"),
+                value = mapOf("stringValue" to REFUNDS_ROW_LABEL),
                 format = mapOf(
                     "backgroundColor" to bodyAltRowBg,
                     "horizontalAlignment" to "LEFT",
@@ -2053,33 +2066,57 @@ object SheetProvisioner {
             )
         )
 
-        // 7. Column Number Formatting on Data Rows (Rows 4 to targetRowCount)
-        // Currency Columns: Total Amount (6), My Share (8), Owed To Me (9), Inflow Amount (19), Payable Amount (26)
-        listOf(6, 8, 9, 19, 26).forEach { colIdx ->
-            requests.add(
-                createNumberFormatRequest(
-                    sheetId = sheetId,
-                    startCol = colIdx,
-                    endCol = colIdx + 1,
-                    formatType = "CURRENCY",
-                    pattern = CURRENCY_PATTERN,
-                    align = "RIGHT",
-                    endRow = targetRowCount
-                )
+        // 7. Number, text, date and time formats on the data rows (rows 4 to targetRowCount)
+        requests.addAll(
+            buildMonthRowFormatRequests(sheetId, endRow = targetRowCount, textEndRow = 999, hasNoteColumn = true)
+        )
+
+        // The iOS reference has no conditional formatting on the month tab, so none is added.
+        // (existingRuleFormulas is kept in the signature for callers that read existing rules.)
+
+        return requests
+    }
+
+    /**
+     * The formats of a month tab's data rows. They change how cells look, never what they hold. A tab of the older
+     * layout has no Note column, so every column from there on is one place to the left.
+     */
+    fun buildMonthRowFormatRequests(
+        sheetId: Int,
+        endRow: Int,
+        textEndRow: Int = endRow,
+        hasNoteColumn: Boolean
+    ): List<Map<String, Any?>> {
+        fun columnOf(current: Int): Int =
+            if (!hasNoteColumn && current > SheetSchemaConstants.COL_INDEX_EXPENSE_NOTE) current - 1 else current
+
+        fun formats(columns: List<Int>, type: String, pattern: String, align: String) = columns.map { column ->
+            createNumberFormatRequest(
+                sheetId = sheetId,
+                startCol = columnOf(column),
+                endCol = columnOf(column) + 1,
+                formatType = type,
+                pattern = pattern,
+                align = align,
+                endRow = endRow
             )
         }
 
+        // Currency Columns: Total Amount (6), My Share (8), Owed To Me (9), Inflow Amount (19), Payable Amount (26)
+        val currency = formats(listOf(6, 8, 9, 19, 26), "CURRENCY", CURRENCY_PATTERN, "RIGHT")
+
         // Plain text format (@) on the debit table columns C, D, E, F, H, K and L, as in the iOS reference
-        DEBIT_TEXT_COLUMNS.forEach { colIdx ->
-            requests.add(
+        val text = DEBIT_TEXT_COLUMNS
+            .filter { hasNoteColumn || it != SheetSchemaConstants.COL_INDEX_EXPENSE_NOTE }
+            .map { column ->
                 mapOf(
                     "repeatCell" to mapOf(
                         "range" to mapOf(
                             "sheetId" to sheetId,
                             "startRowIndex" to 3,
-                            "endRowIndex" to 999,
-                            "startColumnIndex" to colIdx,
-                            "endColumnIndex" to colIdx + 1
+                            "endRowIndex" to textEndRow,
+                            "startColumnIndex" to column,
+                            "endColumnIndex" to column + 1
                         ),
                         "cell" to mapOf(
                             "userEnteredFormat" to mapOf(
@@ -2089,43 +2126,13 @@ object SheetProvisioner {
                         "fields" to "userEnteredFormat.numberFormat"
                     )
                 )
-            )
-        }
+            }
 
         // Date Columns: Debit Date (0), Inflow Date (13), Payable Date (22), Repaid Date (27)
-        listOf(0, 13, 22, 27).forEach { colIdx ->
-            requests.add(
-                createNumberFormatRequest(
-                    sheetId = sheetId,
-                    startCol = colIdx,
-                    endCol = colIdx + 1,
-                    formatType = "DATE",
-                    pattern = "dd/mm/yyyy",
-                    align = "CENTER",
-                    endRow = targetRowCount
-                )
-            )
-        }
-
+        val dates = formats(listOf(0, 13, 22, 27), "DATE", "dd/mm/yyyy", "CENTER")
         // Time Columns: Debit Time (1), Inflow Time (14), Payable Time (23)
-        listOf(1, 14, 23).forEach { colIdx ->
-            requests.add(
-                createNumberFormatRequest(
-                    sheetId = sheetId,
-                    startCol = colIdx,
-                    endCol = colIdx + 1,
-                    formatType = "TIME",
-                    pattern = "hh:mm am/pm",
-                    align = "CENTER",
-                    endRow = targetRowCount
-                )
-            )
-        }
-
-        // The iOS reference has no conditional formatting on the month tab, so none is added.
-        // (existingRuleFormulas is kept in the signature for callers that read existing rules.)
-
-        return requests
+        val times = formats(listOf(1, 14, 23), "TIME", "hh:mm am/pm", "CENTER")
+        return currency + text + dates + times
     }
 
     /**
@@ -2406,7 +2413,8 @@ object SheetProvisioner {
     fun buildSubscriptionRowValues(
         sub: Subscription,
         row1BasedIndex: Int,
-        year: Int
+        year: Int,
+        calculatedNextDueEpochDay: Long? = null
     ): List<Any?> {
         val anchorDateSerial: Any = try {
             com.financeautomation.core.utils.DateSerialUtils.toDateSerial(
@@ -2433,6 +2441,15 @@ object SheetProvisioner {
             }
         }
         val paidInTotalFormula = DashboardFormulaBuilder.buildPaidThisYearFormula(year, row1BasedIndex)
+        val calculatedNextDueSerial: Any = calculatedNextDueEpochDay?.let {
+            try {
+                com.financeautomation.core.utils.DateSerialUtils.toDateSerial(
+                    java.time.LocalDate.ofEpochDay(it)
+                )
+            } catch (_: Exception) {
+                ""
+            }
+        } ?: ""
 
         return listOf(
             sub.name,
@@ -2449,7 +2466,8 @@ object SheetProvisioner {
             lastPaidDateFormula,
             closedDateSerial,
             paidInTotalFormula,
-            sub.id
+            sub.id,
+            calculatedNextDueSerial
         )
     }
 
@@ -2574,7 +2592,7 @@ object SheetProvisioner {
             "Name", "Expected Amount (₹)", "Frequency", "Due Date",
             "Default Account", "Active", "Note", "Keywords",
             "Per Month (₹)", "Paid This Month (₹)", "Paid This Year (₹)", "Last Paid Date",
-            "Closed Date", "Paid in Total (₹)", "Subscription ID"
+            "Closed Date", "Paid in Total (₹)", "Subscription ID", "Calculated Next Due"
         )
         val row3Values = headers.map { header ->
             mapOf(
@@ -2603,7 +2621,7 @@ object SheetProvisioner {
         val widths = listOf(
             0 to 160, 1 to 130, 2 to 100, 3 to 110, 4 to 120,
             5 to 80, 6 to 150, 7 to 150, 8 to 120, 9 to 140, 10 to 140, 11 to 120,
-            12 to 110, 13 to 140, 14 to 130
+            12 to 110, 13 to 140, 14 to 130, 15 to 120
         )
         widths.forEach { (colIdx, px) ->
             requests.add(
@@ -2636,8 +2654,10 @@ object SheetProvisioner {
         requests.add(createNumberFormatRequest(sheetId, 12, 13, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
         // Paid in Total: Col N (13) -> CURRENCY
         requests.add(createNumberFormatRequest(sheetId, 13, 14, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        // Calculated Next Due: Col P (15) -> DATE with blank on zero
+        requests.add(createNumberFormatRequest(sheetId, 15, 16, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
 
-        // Hide Subscription ID (Col O, index 14)
+        // Hide Subscription ID and Calculated Next Due (Col O and Col P, index 14 to 16)
         requests.add(
             mapOf(
                 "updateDimensionProperties" to mapOf(
@@ -2645,7 +2665,7 @@ object SheetProvisioner {
                         "sheetId" to sheetId,
                         "dimension" to "COLUMNS",
                         "startIndex" to SheetSchemaConstants.COL_INDEX_SUB_ID,
-                        "endIndex" to SheetSchemaConstants.COL_INDEX_SUB_ID + 1
+                        "endIndex" to SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1
                     ),
                     "properties" to mapOf("hiddenByUser" to true),
                     "fields" to "hiddenByUser"
@@ -2699,6 +2719,31 @@ object SheetProvisioner {
             repaidAmount,
             topCategory,
             trip.id
+        )
+    }
+
+    /** The four formula cells (days, total paid, my share, owed to me) of one trip row. Writes no other cell. */
+    fun buildTripFormulaRequest(sheetId: Int, row1BasedIndex: Int, year: Int): Map<String, Any?> {
+        val formulas = listOf(
+            DashboardFormulaBuilder.buildTripDaysFormula(row1BasedIndex),
+            DashboardFormulaBuilder.buildTripTotalPaidFormula(year, row1BasedIndex),
+            DashboardFormulaBuilder.buildTripMyShareFormula(year, row1BasedIndex),
+            DashboardFormulaBuilder.buildTripOwedToMeFormula(year, row1BasedIndex)
+        )
+        return mapOf(
+            "updateCells" to mapOf(
+                "range" to mapOf(
+                    "sheetId" to sheetId,
+                    "startRowIndex" to row1BasedIndex - 1,
+                    "endRowIndex" to row1BasedIndex,
+                    "startColumnIndex" to SheetSchemaConstants.COL_INDEX_TRIP_DAYS,
+                    "endColumnIndex" to SheetSchemaConstants.COL_INDEX_TRIP_OWED_TO_ME + 1
+                ),
+                "rows" to listOf(
+                    mapOf("values" to formulas.map { mapOf("userEnteredValue" to mapOf("formulaValue" to it)) })
+                ),
+                "fields" to "userEnteredValue"
+            )
         )
     }
 
@@ -2894,7 +2939,13 @@ object SheetProvisioner {
         return requests
     }
 
-    fun buildSubscriptionsTitleRepairRequests(sheetId: Int): List<Map<String, Any?>> {
+    fun buildSubscriptionsTitleRepairRequests(
+        sheetId: Int,
+        currentRowCount: Int = 500,
+        currentColumnCount: Int = SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT
+    ): List<Map<String, Any?>> {
+        val targetRowCount = maxOf(currentRowCount, 500)
+        val targetColumnCount = maxOf(currentColumnCount, SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT)
         val bannerRange = mapOf(
             "sheetId" to sheetId,
             "startRowIndex" to 0,
@@ -2903,6 +2954,20 @@ object SheetProvisioner {
             "endColumnIndex" to 14
         )
         return listOf(
+            // Ensure grid has all columns including Calculated Next Due (Col P) without shrinking rows
+            mapOf(
+                "updateSheetProperties" to mapOf(
+                    "properties" to mapOf(
+                        "sheetId" to sheetId,
+                        "gridProperties" to mapOf(
+                            "rowCount" to targetRowCount,
+                            "columnCount" to targetColumnCount,
+                            "frozenRowCount" to 3
+                        )
+                    ),
+                    "fields" to "gridProperties(rowCount,columnCount,frozenRowCount)"
+                )
+            ),
             mapOf("unmergeCells" to mapOf("range" to bannerRange)),
             mapOf("mergeCells" to mapOf("range" to bannerRange, "mergeType" to "MERGE_ALL")),
             mapOf(
@@ -2943,6 +3008,49 @@ object SheetProvisioner {
                         )
                     ),
                     "fields" to "userEnteredValue,userEnteredFormat"
+                )
+            ),
+            // Header for Column P (Calculated Next Due) at Row 3 (index 2)
+            mapOf(
+                "updateCells" to mapOf(
+                    "start" to mapOf(
+                        "sheetId" to sheetId,
+                        "rowIndex" to 2,
+                        "columnIndex" to SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE
+                    ),
+                    "rows" to listOf(
+                        mapOf(
+                            "values" to listOf(
+                                mapOf(
+                                    "userEnteredValue" to mapOf("stringValue" to "Calculated Next Due"),
+                                    "userEnteredFormat" to mapOf(
+                                        "backgroundColor" to headerSlateBg,
+                                        "textFormat" to mapOf("fontSize" to 9, "bold" to true, "foregroundColor" to whiteColor),
+                                        "horizontalAlignment" to "CENTER",
+                                        "verticalAlignment" to "MIDDLE",
+                                        "wrapStrategy" to "WRAP",
+                                        "borders" to thinBorders()
+                                    )
+                                )
+                            )
+                        )
+                    ),
+                    "fields" to "userEnteredValue,userEnteredFormat"
+                )
+            ),
+            // Number format for Column P (15..16) as DATE with blank on zero
+            createNumberFormatRequest(sheetId, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1, "DATE", "yyyy-mm-dd;;", "CENTER", 500),
+            // Hide columns 14..16 (Subscription ID and Calculated Next Due)
+            mapOf(
+                "updateDimensionProperties" to mapOf(
+                    "range" to mapOf(
+                        "sheetId" to sheetId,
+                        "dimension" to "COLUMNS",
+                        "startIndex" to SheetSchemaConstants.COL_INDEX_SUB_ID,
+                        "endIndex" to SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1
+                    ),
+                    "properties" to mapOf("hiddenByUser" to true),
+                    "fields" to "hiddenByUser"
                 )
             ),
             // Clear existing data validations on Subscriptions tab (Frequency, Default Account, Active)

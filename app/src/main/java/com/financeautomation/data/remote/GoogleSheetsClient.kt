@@ -40,7 +40,6 @@ private val DEFAULT_SHEET_ZONE_ID: ZoneId = ZoneId.of("Asia/Kolkata")
 private val ROW_INDEX_REGEX = Regex("""[A-Za-z]+(\d+)""")
 /** Marker key set when a batchGet response could be matched to the request by position. */
 private const val POSITIONAL_KEY = "__positional"
-private const val INCOMPLETE_KEY = "__incomplete"
 
 private val MONTH_TAB_REGEX = Regex("""^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(\d{2})$""", RegexOption.IGNORE_CASE)
 
@@ -1180,15 +1179,17 @@ open class GoogleSheetsClient(
 
             for (range in ranges) {
                 val clean = range.trim()
+                val isConfigTab = clean.startsWith("'Config'!") || clean.startsWith("Config!")
+                val minRow = if (isConfigTab) 3 else 4
                 val cellPart = clean.substringAfter("!")
                 val tokens = cellPart.split(":")
                 for (token in tokens) {
                     val digits = token.filter { it.isDigit() }
                     if (digits.isNotEmpty()) {
                         val rowNum = digits.toIntOrNull()
-                        if (rowNum != null && rowNum < 4) {
+                        if (rowNum != null && rowNum < minRow) {
                             return@withContext Result.Error(
-                                IllegalArgumentException("batchClearValues rejected unsafe range: attempts to clear header row < 4: $range")
+                                IllegalArgumentException("batchClearValues rejected unsafe range: attempts to clear header row < $minRow: $range")
                             )
                         }
                     }
@@ -1882,7 +1883,16 @@ open class GoogleSheetsClient(
         if (tabsMap.containsKey(SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME)) {
             val existingSheetId = tabsMap[SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME]
             if (existingSheetId != null && !verifiedTitleRepairTabs.contains(key)) {
-                val repairReqs = SheetProvisioner.buildSubscriptionsTitleRepairRequests(existingSheetId)
+                val detailedRes = getSheetTabsDetailed(spreadsheetId)
+                val detailed = (detailedRes as? Result.Success)?.data
+                val subInfo = detailed?.get(SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME)
+                val curRows = subInfo?.rowCount ?: 500
+                val curCols = subInfo?.columnCount ?: SheetSchemaConstants.SUBSCRIPTIONS_COLUMN_COUNT
+                val repairReqs = SheetProvisioner.buildSubscriptionsTitleRepairRequests(
+                    sheetId = existingSheetId,
+                    currentRowCount = curRows,
+                    currentColumnCount = curCols
+                )
                 val repairRes = executeBatchUpdate(spreadsheetId, repairReqs)
                 if (repairRes is Result.Success) {
                     verifiedTitleRepairTabs.add(key)
@@ -1995,13 +2005,21 @@ open class GoogleSheetsClient(
     }
 
     /**
-     * Writes all subscriptions into the Subscriptions tab ('Subscriptions'!A4:L).
+     * Writes all subscriptions into the Subscriptions tab ('Subscriptions'!A4:P).
      */
     open suspend fun writeSubscriptionsTab(
         spreadsheetId: String,
         subscriptions: List<Subscription>,
         accounts: List<String> = emptyList(),
         year: Int? = null
+    ): Result<Unit> = writeSubscriptionsTab(spreadsheetId, subscriptions, accounts, year, emptyMap())
+
+    open suspend fun writeSubscriptionsTab(
+        spreadsheetId: String,
+        subscriptions: List<Subscription>,
+        accounts: List<String> = emptyList(),
+        year: Int? = null,
+        nextDueEpochDays: Map<String, Long?> = emptyMap()
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             val tabsResult = getSheetTabsWithIds(spreadsheetId)
@@ -2022,7 +2040,8 @@ open class GoogleSheetsClient(
                 SheetProvisioner.buildSubscriptionRowValues(
                     sub = sub,
                     row1BasedIndex = idx + SheetSchemaConstants.SUBSCRIPTIONS_DATA_START_ROW_INDEX + 1,
-                    year = resolvedYear
+                    year = resolvedYear,
+                    calculatedNextDueEpochDay = nextDueEpochDays[sub.id]
                 )
             }
 
@@ -2299,6 +2318,45 @@ open class GoogleSheetsClient(
     }
 
     /**
+     * Gives the data rows of every month tab the formats a new tab has, so rows written without them show dates,
+     * amounts and text as the others do. Only formats are sent, never values. A tab whose header row shows neither
+     * known layout is left alone. Returns how many tabs were formatted.
+     */
+    open suspend fun applyMonthTabRowFormats(spreadsheetId: String): Result<Int> = withContext(Dispatchers.IO) {
+        val tabsResult = getSheetTabsDetailed(spreadsheetId)
+        if (tabsResult is Result.Error) return@withContext Result.Error(tabsResult.exception)
+        val monthTabs = (tabsResult as Result.Success).data.filterKeys { MONTH_TAB_REGEX.matches(it) }
+
+        val requests = mutableListOf<Map<String, Any?>>()
+        var formatted = 0
+        for ((title, tab) in monthTabs) {
+            val header = getRangeValuesRaw(spreadsheetId, "'$title'!L3:N3")
+            if (header is Result.Error) return@withContext Result.Error(header.exception)
+            val cells = (header as Result.Success).data.firstOrNull().orEmpty()
+            fun cell(index: Int): String = cells.getOrNull(index)?.toString()?.trim().orEmpty()
+            fun startsInflows(text: String) = text.equals("Date", ignoreCase = true) || text.contains("Inflow", ignoreCase = true)
+
+            val l3 = cell(0)
+            val m3 = cell(1)
+            val hasNoteColumn = when {
+                l3.equals("Note", ignoreCase = true) -> true
+                (m3.isEmpty() || m3.equals("Spacer 1", ignoreCase = true)) && startsInflows(cell(2)) -> true
+                l3.isEmpty() && startsInflows(m3) -> false
+                else -> continue
+            }
+            requests.addAll(
+                SheetProvisioner.buildMonthRowFormatRequests(tab.sheetId, endRow = tab.rowCount, hasNoteColumn = hasNoteColumn)
+            )
+            formatted++
+        }
+        if (requests.isEmpty()) return@withContext Result.Success(0)
+        when (val written = batchUpdate(spreadsheetId, requests)) {
+            is Result.Error -> Result.Error(written.exception)
+            else -> Result.Success(formatted)
+        }
+    }
+
+    /**
      * Hides the 'Template' tab if it exists in [spreadsheetId].
      * Idempotent: safe to run multiple times, never deletes user data.
      */
@@ -2553,9 +2611,11 @@ open class GoogleSheetsClient(
                         val rows = byName["'$tab'!$col"]
                             ?: byName["$tab!$col"]
                             ?: byName.entries.firstOrNull { (k, _) ->
-                                k.contains(tab, ignoreCase = true) && k.contains(col.substringBefore(":"), ignoreCase = true)
+                                k.contains(tab, ignoreCase = true) &&
+                                    k.contains(col.substringBefore(":"), ignoreCase = true) &&
+                                    k.contains(col.substringAfter(":"), ignoreCase = true)
                             }?.value
-                        if (rows != null) byPosition["$tab|$col"] = rows else byPosition[INCOMPLETE_KEY] = emptyList()
+                        if (rows != null) byPosition["$tab|$col"] = rows
                     }
                 }
                 return Result.Success(byPosition)
@@ -2581,6 +2641,7 @@ open class GoogleSheetsClient(
                 valuesMap["$tab|$colRange"] ?: emptyList()
 
             val monthSnapshots = mutableListOf<MonthTabSnapshot>()
+            var anyTabIncomplete = false
 
             for (tab in sortedTabs) {
                 val sheetId = tabsMap[tab]
@@ -2597,6 +2658,21 @@ open class GoogleSheetsClient(
                     return@withContext Result.Error(
                         IllegalStateException("Month tab '$tab' reports the 32-column layout but has no column AF")
                     )
+                }
+
+                if (!positional) {
+                    if (l3Header == null) {
+                        anyTabIncomplete = true
+                    }
+                    val required = if (isV2) {
+                        if (withoutAf) listOf("A4:L", "AD4:AD", "N4:U", "AE4:AE", "W4:AC")
+                        else listOf("A4:L", "AD4:AD", "N4:U", "AE4:AE", "W4:AC", "AF4:AF")
+                    } else {
+                        listOf("A4:K", "AC4:AC", "M4:T", "V4:AB")
+                    }
+                    if (required.any { col -> !valuesMap.containsKey("$tab|$col") }) {
+                        anyTabIncomplete = true
+                    }
                 }
 
                 val debitsData = if (isV2) getValuesForRange(tab, "A4:L") else getValuesForRange(tab, "A4:K")
@@ -2723,7 +2799,7 @@ open class GoogleSheetsClient(
             }
 
             Result.Success(
-                LedgerWorkbookSnapshot(spreadsheetId, monthSnapshots, isComplete = !valuesMap.containsKey(INCOMPLETE_KEY))
+                LedgerWorkbookSnapshot(spreadsheetId, monthSnapshots, isComplete = !anyTabIncomplete)
             )
         } catch (e: CancellationException) {
             throw e

@@ -239,17 +239,21 @@ object DashboardFormulaBuilder {
 
     /**
      * Builds the formula for Next Due Subscription on the Dashboard.
-     * Uses the due date column and filters for active renewals where due date >= TODAY(),
-     * returning "Name (dd mmm)" or "None upcoming".
+     * Reads Column P (Calculated Next Due) and Column F (Active) from the Subscriptions tab.
+     * Takes the earliest calculated next due date among active subscriptions.
+     * If before TODAY(), marks it Overdue: 'Name (dd mmm - Overdue)'.
+     * Otherwise: 'Name (dd mmm)'.
+     * Falls back to 'None upcoming' if none are upcoming or active.
      */
     fun buildNextDueSubscriptionFormula(): String {
         val tab = SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME
         val nameCol = SheetSchemaConstants.COL_LETTER_SUB_NAME
-        val dateCol = SheetSchemaConstants.COL_LETTER_SUB_DUE_DATE
         val activeCol = SheetSchemaConstants.COL_LETTER_SUB_ACTIVE
-        val filterExpr = "FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${dateCol}4:$dateCol}, '$tab'!${activeCol}4:$activeCol=TRUE, '$tab'!${dateCol}4:$dateCol>=TODAY())"
-        val sortExpr = "SORT($filterExpr, 2, TRUE)"
-        return """=IFERROR(INDEX($sortExpr, 1, 1) & " (" & TEXT(INDEX($sortExpr, 1, 2), "dd mmm") & ")", "None upcoming")"""
+        val nextDueCol = SheetSchemaConstants.COL_LETTER_SUB_CALCULATED_NEXT_DUE
+        val sorted = "SORT(FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${nextDueCol}4:$nextDueCol}, '$tab'!${activeCol}4:$activeCol=TRUE, ISNUMBER('$tab'!${nextDueCol}4:$nextDueCol)), 2, TRUE)"
+        val earliestName = "INDEX($sorted, 1, 1)"
+        val earliestDate = "INDEX($sorted, 1, 2)"
+        return """=IFERROR(IF($earliestDate < TODAY(), $earliestName & " (" & TEXT($earliestDate, "dd mmm") & " - Overdue)", $earliestName & " (" & TEXT($earliestDate, "dd mmm") & ")"), "None upcoming")"""
     }
 
     /**
@@ -380,7 +384,8 @@ object DashboardFormulaBuilder {
     fun buildDashboardFormulaRequests(
         dashboardSheetId: Int,
         categories: List<Category>,
-        year: Int = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).year
+        year: Int = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).year,
+        previousInsightsEndRow: Int? = null
     ): List<Map<String, Any?>> {
         val requests = mutableListOf<Map<String, Any?>>()
         val excludedNames = categories.filter { it.isExcludedFromLivingBurn }.map { it.name }
@@ -604,7 +609,12 @@ object DashboardFormulaBuilder {
 
         // 11. Insights band and the old header left at L26: provisioning writes both, so repair and upgrade must too
         requests.addAll(
-            SheetProvisioner.buildInsightsBandRequests(dashboardSheetId, activeCategories.map { it.name }, year)
+            SheetProvisioner.buildInsightsBandRequests(
+                dashboardSheetId = dashboardSheetId,
+                displayCategories = activeCategories.map { it.name },
+                year = year,
+                previousInsightsEndRow = previousInsightsEndRow
+            )
         )
         requests.addAll(SheetProvisioner.buildLegacyHeaderCleanupRequests(dashboardSheetId))
 

@@ -88,20 +88,22 @@ class ScriptedSheetsServer(
         customRead(call)?.let { if (method == "GET") return it }
         return when {
             method == "GET" && url.contains("values:batchGet") -> {
-                val tab = tabs.first()
-                """{"valueRanges":[
-                    {"range":"'$tab'!L3:L3","majorDimension":"ROWS","values":[["Note"]]},
-                    {"range":"'$tab'!A4:L","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!AD4:AD","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!N4:U","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!AE4:AE","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!W4:AC","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!AF4:AF","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!A4:K","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!AC4:AC","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!M4:T","majorDimension":"ROWS","values":[]},
-                    {"range":"'$tab'!V4:AB","majorDimension":"ROWS","values":[]}
-                ]}"""
+                val ranges = tabs.flatMap { tab ->
+                    listOf(
+                        """{"range":"'$tab'!L3:L3","majorDimension":"ROWS","values":[["Note"]]}""",
+                        """{"range":"'$tab'!A4:L","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!AD4:AD","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!N4:U","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!AE4:AE","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!W4:AC","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!AF4:AF","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!A4:K","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!AC4:AC","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!M4:T","majorDimension":"ROWS","values":[]}""",
+                        """{"range":"'$tab'!V4:AB","majorDimension":"ROWS","values":[]}"""
+                    )
+                }.joinToString(",")
+                """{"valueRanges":[$ranges]}"""
             }
             method == "GET" && (url.contains("L3%3AL3") || url.contains("L3:L3") || url.contains("!L3")) -> {
                 """{"range":"'Sheet'!L3:L3","majorDimension":"ROWS","values":[["Note"]]}"""

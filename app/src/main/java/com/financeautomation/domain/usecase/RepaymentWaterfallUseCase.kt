@@ -22,7 +22,7 @@ class RepaymentWaterfallUseCase(
     private val nettingUseCase: NettingUseCase = NettingUseCase()
 ) {
 
-    private val ROW_REF_PATTERN = Pattern.compile("(?:'([^']+)'|([A-Za-z0-9_]+))!(?:Row)?(\\d+)", Pattern.CASE_INSENSITIVE)
+    private val ROW_REF_PATTERN = Pattern.compile("^(?:'([^']+)'|([^'!]+))!(?:Row)?(\\d+)(?:\\s*[\\[\\(]([^\\]\\)]+)[\\]\\)])?$", Pattern.CASE_INSENSITIVE)
 
     operator fun invoke(
         creditor: String,
@@ -170,8 +170,17 @@ class RepaymentWaterfallUseCase(
         if (byUuid != null) return byUuid
 
         val matcher = ROW_REF_PATTERN.matcher(trimmed)
-        if (matcher.find()) {
-            val tabName = matcher.group(1) ?: matcher.group(2) ?: ""
+        if (matcher.matches()) {
+            val embeddedUuid = matcher.group(4)?.trim()
+            if (!embeddedUuid.isNullOrBlank()) {
+                val byEmbedded = payables.find { it.uuid != null && AccountingUtils.eq(it.uuid, embeddedUuid) }
+                if (byEmbedded != null) return byEmbedded
+                val tabName = (matcher.group(1) ?: matcher.group(2) ?: "").trim()
+                val rowNum = matcher.group(3)?.toIntOrNull() ?: 0
+                val atRow = payables.find { AccountingUtils.eq(it.tab, tabName) && it.row == rowNum }
+                return if (atRow != null && atRow.uuid.isNullOrBlank()) atRow else null
+            }
+            val tabName = (matcher.group(1) ?: matcher.group(2) ?: "").trim()
             val rowNum = matcher.group(3)?.toIntOrNull() ?: 0
             return payables.find { AccountingUtils.eq(it.tab, tabName) && it.row == rowNum }
         }

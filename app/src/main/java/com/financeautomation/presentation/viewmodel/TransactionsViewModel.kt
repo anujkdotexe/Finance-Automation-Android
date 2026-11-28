@@ -146,7 +146,8 @@ data class TransactionsUiState(
     /** Budget progress of the filtered category for the selected month, or null when no category or no budget. */
     val categoryBudget: com.financeautomation.domain.usecase.BudgetProgress? = null,
     val waitingCount: Int = 0,
-    val failedCount: Int = 0
+    val failedCount: Int = 0,
+    val lastSyncTimestamp: Long? = null
 )
 
 /**
@@ -159,7 +160,8 @@ class TransactionsViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val inflowRepository: InflowRepository? = null,
     private val budgetRepository: com.financeautomation.domain.repository.BudgetRepository? = null,
-    private val categoryRepository: com.financeautomation.domain.repository.CategoryRepository? = null
+    private val categoryRepository: com.financeautomation.domain.repository.CategoryRepository? = null,
+    private val preferencesRepository: com.financeautomation.domain.repository.PreferencesRepository? = null
 ) : ViewModel() {
 
     private val monthOffsetFlow = MutableStateFlow(0)
@@ -196,6 +198,7 @@ class TransactionsViewModel(
     private fun observeTransactions() {
         val inflowsFlow = inflowRepository?.getAllInflows() ?: flowOf(emptyList())
         val budgetsFlow = budgetRepository?.observeBudgets() ?: flowOf(emptyList())
+        val lastSyncFlow = preferencesRepository?.getLastSyncTimestamp() ?: flowOf(null)
         val categoriesFlow = (categoryRepository?.getCategories(includeArchived = true) ?: flowOf(emptyList()))
             .onEach { cats ->
                 availableCategories = (CategoryConstants.DEFAULT_CATEGORIES + cats.filter { !it.isArchived }.map { it.name }).distinct()
@@ -211,7 +214,8 @@ class TransactionsViewModel(
                 searchScopeFlow,
                 isSyncingFlow,
                 budgetsFlow,
-                categoriesFlow
+                categoriesFlow,
+                lastSyncFlow
             ) { values ->
                 @Suppress("UNCHECKED_CAST")
                 val state = calculateState(
@@ -232,6 +236,7 @@ class TransactionsViewModel(
                 state.copy(
                     waitingCount = qIds.pending.size,
                     failedCount = qIds.failed.size,
+                    lastSyncTimestamp = values[10] as Long?,
                     categoryBudget = categoryBudgetFor(
                         category = (values[4] as TransactionFilter).category,
                         monthOffset = values[2] as Int,
@@ -669,6 +674,9 @@ class TransactionsViewModel(
     fun consumeLastVoidBlockReason(): com.financeautomation.domain.model.VoidDecision.BlockReason? =
         transactionRepository.consumeLastVoidBlockReason()
 
+    fun consumeLastVoidBlockedSourceMonth(): String? =
+        transactionRepository.consumeLastVoidBlockedSourceMonth()
+
     /** True once when the last void also voided a debt; restoring the expense alone is then not offered. */
     fun consumeLastVoidIncludedDebt(): Boolean = transactionRepository.consumeLastVoidIncludedDebt()
 
@@ -752,7 +760,8 @@ class TransactionsViewModel(
             inflowRepository: InflowRepository? = null,
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             budgetRepository: com.financeautomation.domain.repository.BudgetRepository? = null,
-            categoryRepository: com.financeautomation.domain.repository.CategoryRepository? = null
+            categoryRepository: com.financeautomation.domain.repository.CategoryRepository? = null,
+            preferencesRepository: com.financeautomation.domain.repository.PreferencesRepository? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             override fun <T : ViewModel> create(modelClass: Class<T>, extras: androidx.lifecycle.viewmodel.CreationExtras): T {
                 val created = create(modelClass)
@@ -768,7 +777,8 @@ class TransactionsViewModel(
                     inflowRepository = inflowRepository,
                     ioDispatcher = ioDispatcher,
                     budgetRepository = budgetRepository,
-                    categoryRepository = categoryRepository
+                    categoryRepository = categoryRepository,
+                    preferencesRepository = preferencesRepository
                 ) as T
             }
         }

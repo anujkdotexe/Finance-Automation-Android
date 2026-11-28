@@ -116,4 +116,16 @@ class PreferencesRepositoryTest {
             assertEquals("stored '$stored' (flow)", expected, repo.getSettleDelaySeconds().first())
         }
     }
+
+    @Test
+    fun lastSyncTimestamp_defaultsToNull_andPersistsValue() = runBlocking {
+        val repo = PreferencesRepositoryImpl(isTestHeadless = true)
+        assertNull(repo.getLastSyncTimestampSync())
+        assertNull(repo.getLastSyncTimestamp().first())
+
+        val fixedTime = 1_700_000_000_000L
+        repo.setLastSyncTimestamp(fixedTime)
+        assertEquals(fixedTime, repo.getLastSyncTimestampSync())
+        assertEquals(fixedTime, repo.getLastSyncTimestamp().first())
+    }
 }

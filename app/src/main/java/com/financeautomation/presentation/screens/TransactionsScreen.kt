@@ -181,9 +181,10 @@ fun TransactionsScreen(
                         coroutineScope.launch {
                             val cleanName = stripVoidPrefix(targetTxn.merchant.ifBlank { targetTxn.category })
                             val blockReason = viewModel.consumeLastVoidBlockReason()
+                            val sourceMonth = viewModel.consumeLastVoidBlockedSourceMonth()
                             if (blockReason != null) {
                                 snackbarHostState.showSnackbar(
-                                    message = context.getString(VoidDialogUtils.blockMessageResId(blockReason)),
+                                    message = VoidDialogUtils.blockMessage(context, blockReason, sourceMonth),
                                     duration = SnackbarDuration.Long
                                 )
                             } else if (outcome is com.financeautomation.core.model.Result.Error) {
@@ -269,6 +270,7 @@ fun TransactionsContent(
             waitingCount = state.waitingCount,
             failedCount = state.failedCount,
             isSyncing = state.isSyncing,
+            lastSyncTimestamp = state.lastSyncTimestamp,
             modifier = Modifier.padding(top = FinanceTheme.spacing.s),
             onFailedClick = onNavigateToNeedsReview,
             onClick = onNavigateToSync
