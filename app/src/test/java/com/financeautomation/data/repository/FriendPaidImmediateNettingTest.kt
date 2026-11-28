@@ -432,9 +432,9 @@ class FriendPaidImmediateNettingTest {
         assertEquals("Pending", restoredPayable.repaymentStatus)
     }
 
-    // 8. Sheet changed before delivery: unprovable replay fails and puts balances back
+    // A1. Sheet changed before delivery: plans against fresh sheet, ends with sheet 400 and phone 400, queue empty
     @Test
-    fun sheetChangedBeforeDelivery_unprovableReplayFailsAndPutsBalancesBack() = runBlocking {
+    fun sheetChangedBeforeDelivery_plansAgainstFreshSheet_endsWithSheet400AndPhone400_queueEmpty() = runBlocking {
         val debitId = "debit_bob_800"
         setupExistingDebitOnSheetAndLocal(debitId, 800.0, "Bob", rowNumber = 4)
 
@@ -447,23 +447,299 @@ class FriendPaidImmediateNettingTest {
         // Someone changed the sheet row 4 owed amount from 800 to 700 before delivery
         setCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME, 700.0)
 
-        // Sync runs: stored plan expected 800, but sheet has 700 -> UnprovableReplayException
+        // Sync runs: plans fresh against sheet value (700 - 300 = 400), delivers cleanly
         repo.syncPendingTransactions(userInitiated = true)
 
-        val failedItem = qDao.getAllQueueFlow().first().single()
-        assertEquals(SyncQueueEntity.STATUS_FAILED, failedItem.status)
+        // Queue is empty
+        assertTrue(qDao.getAllQueueFlow().first().isEmpty())
 
-        // Followed money rule: nothing written to sheet
-        assertEquals(700.0, (fakeSheet.getCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME) as Number).toDouble(), 0.001)
+        // Sheet ends with 400
+        val sheetOwed = (fakeSheet.getCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME) as Number).toDouble()
+        assertEquals(400.0, sheetOwed, 0.001)
 
-        // Local balances reverted: debit restored from expected before (800)
+        // Phone ends with 400
+        assertEquals(400.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(0.0, currentIOweTotal(), 0.001)
+        val localDebit = tDao.getById(debitId)!!
+        assertEquals(400.0, localDebit.owedToMe, 0.001)
+        assertEquals("Pending", localDebit.status)
+
+        // Payable fully repaid
+        val localPayable = pDao.getAll().first { it.uuid == payId }
+        assertEquals(0.0, localPayable.amountIOwe, 0.001)
+        assertEquals("Repaid", localPayable.repaymentStatus)
+    }
+
+    // A2: Two offline entries (300 then 200) on a debt of 800; discard the first while both wait.
+    // Right after discard phone shows 600; after sync sheet 600 and phone 600, queue empty.
+    @Test
+    fun twoOfflineEntries_discardFirstWhileWaiting_phoneShows600_afterSyncSheet600Phone600_queueEmpty() = runBlocking {
+        val debitId = "debit_bob_800"
+        setupExistingDebitOnSheetAndLocal(debitId, 800.0, "Bob", rowNumber = 4)
+
+        // Entry 1: Bob pays 300 offline
+        val res1 = repo.logFriendPaid("Bob", 300.0, "Lunch", nowMillis) as Result.Success
+        val qItem1 = qDao.getAllPending().first { it.transactionId == res1.data }
+        assertEquals(500.0, currentOwedToMeTotal(), 0.001)
+
+        // Entry 2: Bob pays 200 offline
+        val res2 = repo.logFriendPaid("Bob", 200.0, "Coffee", nowMillis + 60_000) as Result.Success
+        val qItem2 = qDao.getAllPending().first { it.transactionId == res2.data }
+        assertEquals(300.0, currentOwedToMeTotal(), 0.001)
+
+        // Discard first entry while waiting
+        val discardRes = repo.discardQueueItem(qItem1.id)
+        assertTrue(discardRes is Result.Success)
+
+        // Right after discard phone shows 600 (only entry 2 waiting)
+        assertEquals(600.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(0.0, currentIOweTotal(), 0.001)
+        val debitAfterDiscard = tDao.getById(debitId)!!
+        assertEquals(600.0, debitAfterDiscard.owedToMe, 0.001)
+
+        // Sync pending transactions
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // Queue empty
+        assertTrue(qDao.getAllQueueFlow().first().isEmpty())
+
+        // Sheet 600
+        val sheetOwed = (fakeSheet.getCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME) as Number).toDouble()
+        assertEquals(600.0, sheetOwed, 0.001)
+
+        // Phone 600
+        assertEquals(600.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(0.0, currentIOweTotal(), 0.001)
+        assertEquals(600.0, tDao.getById(debitId)!!.owedToMe, 0.001)
+    }
+
+    // A3: Same two entries (300 then 200), the first write refused with HTTP 400.
+    // While first is failed, phone shows 600 (only waiting 200 applied); after retry both deliver, sheet and phone 300.
+    @Test
+    fun twoOfflineEntries_firstRefusedHttp400_phoneShows600_afterRetryBothDeliverSheetAndPhone300() = runBlocking {
+        val debitId = "debit_bob_800"
+        setupExistingDebitOnSheetAndLocal(debitId, 800.0, "Bob", rowNumber = 4)
+
+        // Entry 1: 300
+        val res1 = repo.logFriendPaid("Bob", 300.0, "Lunch", nowMillis) as Result.Success
+        val qItem1 = qDao.getAllPending().first { it.transactionId == res1.data }
+
+        // Entry 2: 200
+        val res2 = repo.logFriendPaid("Bob", 200.0, "Coffee", nowMillis + 60_000) as Result.Success
+        val qItem2 = qDao.getAllPending().first { it.transactionId == res2.data }
+
+        assertEquals(300.0, currentOwedToMeTotal(), 0.001)
+
+        // Cause HTTP 400 failure on first item
+        var failFirst = true
+        fakeSheet.onRequest = { _, url ->
+            if (failFirst && (url.contains("batchUpdate") || url.contains("append"))) {
+                failFirst = false
+                Pair(400, """{"error":{"code":400,"message":"Bad Request: first write refused"}}""")
+            } else null
+        }
+
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // First item failed, second waited on it
+        val item1AfterSync = qDao.getById(qItem1.id)!!
+        assertEquals(SyncQueueEntity.STATUS_FAILED, item1AfterSync.status)
+
+        // Phone shows 600: first item failed (offsets 0), waiting 200 offset stays applied!
+        assertEquals(600.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(300.0, currentIOweTotal(), 0.001)
+        assertEquals(600.0, tDao.getById(debitId)!!.owedToMe, 0.001)
+
+        // Retry the first failed item
+        val retryRes = repo.retryQueueItem(qItem1.id)
+        assertTrue(retryRes is Result.Success)
+
+        // Phone brings back the offset: 300
+        assertEquals(300.0, currentOwedToMeTotal(), 0.001)
+
+        // Sync again: both deliver cleanly
+        fakeSheet.onRequest = null
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // Queue empty
+        assertTrue(qDao.getAllQueueFlow().first().isEmpty())
+
+        // Sheet 300, phone 300
+        val sheetOwed = (fakeSheet.getCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME) as Number).toDouble()
+        assertEquals(300.0, sheetOwed, 0.001)
+        assertEquals(300.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(0.0, currentIOweTotal(), 0.001)
+        assertEquals(300.0, tDao.getById(debitId)!!.owedToMe, 0.001)
+    }
+
+    // A3 Variant: First fails twice with a newer entry saved in between; does not erase newer offset
+    @Test
+    fun firstFailsTwiceWithNewerEntrySavedInBetween_doesNotEraseNewerOffset() = runBlocking {
+        val debitId = "debit_bob_800"
+        setupExistingDebitOnSheetAndLocal(debitId, 800.0, "Bob", rowNumber = 4)
+
+        // Entry 1: 300
+        val res1 = repo.logFriendPaid("Bob", 300.0, "Lunch", nowMillis) as Result.Success
+        val qItem1 = qDao.getAllPending().first { it.transactionId == res1.data }
+
+        // First failure: fail only the first item
+        var failFirstOnly = true
+        fakeSheet.onRequest = { _, url ->
+            if (failFirstOnly && (url.contains("batchUpdate") || url.contains("append"))) {
+                failFirstOnly = false
+                Pair(400, """{"error":{"code":400,"message":"Refused"}}""")
+            } else null
+        }
+        repo.syncPendingTransactions(userInitiated = true)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, qDao.getById(qItem1.id)!!.status)
         assertEquals(800.0, currentOwedToMeTotal(), 0.001)
-        val restoredDebit = tDao.getById(debitId)!!
-        assertEquals(800.0, restoredDebit.owedToMe, 0.001)
 
-        // Payable restored to full un-netted amount (300)
-        val restoredPayable = pDao.getAll().first { it.uuid == payId }
-        assertEquals(300.0, restoredPayable.amountIOwe, 0.001)
-        assertEquals("Pending", restoredPayable.repaymentStatus)
+        // Newer entry saved in between: Bob pays 200
+        val res2 = repo.logFriendPaid("Bob", 200.0, "Coffee", nowMillis + 60_000) as Result.Success
+        val qItem2 = qDao.getAllPending().first { it.transactionId == res2.data }
+        assertEquals(600.0, currentOwedToMeTotal(), 0.001)
+
+        // Retry first entry, but it fails a second time (second item waits behind it)
+        failFirstOnly = true
+        repo.retryQueueItem(qItem1.id)
+        repo.syncPendingTransactions(userInitiated = true)
+        assertEquals(SyncQueueEntity.STATUS_FAILED, qDao.getById(qItem1.id)!!.status)
+
+        // Phone MUST still show 600: the second failure does not overwrite newer offset with old snapshot!
+        assertEquals(600.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(600.0, tDao.getById(debitId)!!.owedToMe, 0.001)
+
+        // When finally retried without failure: both deliver cleanly to 300
+        fakeSheet.onRequest = null
+        repo.retryQueueItem(qItem1.id)
+        repo.syncPendingTransactions(userInitiated = true)
+
+        assertTrue(qDao.getAllQueueFlow().first().isEmpty())
+        val sheetOwed = (fakeSheet.getCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME) as Number).toDouble()
+        assertEquals(300.0, sheetOwed, 0.001)
+        assertEquals(300.0, currentOwedToMeTotal(), 0.001)
+    }
+
+    // A4: A debt from previous year still Pending on phone (carry not yet applied here).
+    // The entry is delivered into current workbook, old year row is untouched.
+    @Test
+    fun debtFromPreviousYearStillPendingLocally_entryDeliveredIntoCurrentWorkbookAndOldYearUntouched() = runBlocking {
+        // Old year debit (Dec 2025)
+        val oldYearInstant = Instant.parse("2025-12-15T10:00:00Z")
+        val oldYearDateSerial = DateSerialUtils.toDateSerial(oldYearInstant.toEpochMilli())
+        val oldDebit = TransactionEntity(
+            id = "debit_bob_2025",
+            timestamp = oldYearInstant.toEpochMilli(),
+            dateSerial = oldYearDateSerial,
+            timeSerial = 0.5,
+            account = "Cash",
+            merchant = "Trip 2025 with Bob",
+            tripTag = "",
+            category = "Travel",
+            totalAmount = 1000.0,
+            companions = "Bob",
+            myShare = 500.0,
+            owedToMe = 500.0,
+            status = TransactionStatus.PENDING.value,
+            sourcePackage = "",
+            reviewState = "CONFIRMED",
+            syncState = SyncState.SYNCED.name,
+            sheetRowIndex = 4
+        )
+        tDao.insert(oldDebit)
+
+        // Bob pays 300 in 2026 (Nov26)
+        val logRes = repo.logFriendPaid("Bob", 300.0, "Lunch 2026", nowMillis) as Result.Success
+        val payId = logRes.data
+
+        // Phone netting preview does NOT touch previous year debit
+        val oldDebitLocal = tDao.getById("debit_bob_2025")!!
+        assertEquals(500.0, oldDebitLocal.owedToMe, 0.001)
+        assertEquals("Pending", oldDebitLocal.status)
+
+        // Deliver entry into 2026 sheet
+        repo.syncPendingTransactions(userInitiated = true)
+
+        // Queue empty
+        assertTrue(qDao.getAllQueueFlow().first().isEmpty())
+
+        // Old year row remains completely untouched (500 owed)
+        assertEquals(500.0, tDao.getById("debit_bob_2025")!!.owedToMe, 0.001)
+
+        // 2026 payable delivered as pure payable (since no 2026 candidate debits existed)
+        val localPayable = pDao.getAll().first { it.uuid == payId }
+        assertEquals(300.0, localPayable.amountIOwe, 0.001)
+        assertEquals("Pending", localPayable.repaymentStatus)
+    }
+
+    // Write applied but reply lost, then refresh before retry: no double subtraction
+    @Test
+    fun writeAppliedButReplyLost_refreshBeforeRetry_noDoubleSubtraction() = runBlocking {
+        val debitId = "debit_bob_800"
+        setupExistingDebitOnSheetAndLocal(debitId, 800.0, "Bob", rowNumber = 4)
+
+        val logRes = repo.logFriendPaid("Bob", 300.0, "Lunch", nowMillis) as Result.Success
+        val payId = logRes.data
+        val qItem = qDao.getAllPending().single()
+
+        assertEquals(500.0, currentOwedToMeTotal(), 0.001)
+
+        // Execute delivery directly to sheet simulating write succeeded on sheet
+        val executor = createTestAccountingSyncExecutor(
+            sheetsClient = sheets,
+            syncQueueDao = qDao,
+            lineageDao = lDao,
+            transactionDao = tDao
+        )
+        val writeRes = executor.executeLogPayable(qItem, "test_sheet_id", currentTab)
+        assertTrue(writeRes is Result.Success)
+
+        // Sheet now has 500
+        assertEquals(500.0, (fakeSheet.getCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME) as Number).toDouble(), 0.001)
+
+        // Reply lost: queue item remains PENDING
+        // Refresh / reconcile runs before retry:
+        val recRes = repo.reconcileWithSheet()
+        assertTrue(recRes is Result.Success)
+
+        // NO double subtraction: phone still shows 500!
+        assertEquals(500.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(0.0, currentIOweTotal(), 0.001)
+        assertEquals(500.0, tDao.getById(debitId)!!.owedToMe, 0.001)
+    }
+
+    // Write applied, replies lost until the item is FAILED, then refresh: phone equals sheet
+    @Test
+    fun writeApplied_repliesLostUntilFailed_refresh_phoneEqualsSheet() = runBlocking {
+        val debitId = "debit_bob_800"
+        setupExistingDebitOnSheetAndLocal(debitId, 800.0, "Bob", rowNumber = 4)
+
+        val logRes = repo.logFriendPaid("Bob", 300.0, "Lunch", nowMillis) as Result.Success
+        val payId = logRes.data
+        val qItem = qDao.getAllPending().single()
+
+        // Write applied to sheet
+        val executor = createTestAccountingSyncExecutor(
+            sheetsClient = sheets,
+            syncQueueDao = qDao,
+            lineageDao = lDao,
+            transactionDao = tDao
+        )
+        executor.executeLogPayable(qItem, "test_sheet_id", currentTab)
+
+        // Sheet has 500
+        assertEquals(500.0, (fakeSheet.getCell(currentTab, 4, SheetSchemaConstants.COL_LETTER_DEBIT_OWED_TO_ME) as Number).toDouble(), 0.001)
+
+        // Replies lost until item is marked FAILED
+        qDao.setStatusError(qItem.id, SyncQueueEntity.STATUS_FAILED, 8, "NETWORK_ERROR", "Max retries exceeded")
+
+        // Reconcile / refresh from sheet
+        val recRes = repo.reconcileWithSheet()
+        assertTrue(recRes is Result.Success)
+
+        // Phone equals sheet: 500
+        assertEquals(500.0, currentOwedToMeTotal(), 0.001)
+        assertEquals(0.0, currentIOweTotal(), 0.001)
+        assertEquals(500.0, tDao.getById(debitId)!!.owedToMe, 0.001)
     }
 }
