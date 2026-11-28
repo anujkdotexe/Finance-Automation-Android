@@ -265,10 +265,6 @@
     <string name="action_add_account">Add account</string>
     <string name="review_new_account_title">New account detected</string>
     <string name="review_new_account_desc">Add %1$s to accounts to auto-assign future payments</string>
-    <string name="capture_state_dismissed">Dismissed</string>
-    <string name="capture_state_waiting">Waiting</string>
-    <string name="capture_state_shown">Shown</string>
-    <string name="capture_state_needs_review">Needs Review</string>
     <string name="action_clear_search">Clear search</string>
     <string name="action_search_all_months">Search all months</string>
     <string name="action_go_to_current_month">Go to current month</string>
@@ -774,6 +770,15 @@
     <string name="queue_op_income_restore">Income copy to new sheet</string>
     <string name="queue_op_payable_restore">Debt copy to new sheet</string>
     <string name="queue_op_other">Sheet update</string>
+    <string name="capture_kind_received">Money received</string>
+    <string name="capture_kind_payment">Payment</string>
+    <string name="capture_fact_separator">"  |  "</string>
+    <string name="sync_restore_row_title">Restore settings</string>
+    <string name="sync_restore_row_subtitle">Bring settings back from your sheet</string>
+    <string name="sync_regenerate_formulas_subtitle">Rewrite the formulas on the Dashboard tab</string>
+    <string name="sync_repair_subtitle">Check the sheet and add anything missing</string>
+    <string name="sync_fresh_workbook_subtitle">Start a new sheet, with or without your history</string>
+    <string name="sync_export_subtitle">Share this month as a CSV file</string>
     <string name="review_failed_queue_desc">This entry could not be sent to your sheet and will not retry by itself. Tap Retry to try again, or Discard to drop it from the queue.</string>
     <string name="subscription_due_today">today</string>
 
