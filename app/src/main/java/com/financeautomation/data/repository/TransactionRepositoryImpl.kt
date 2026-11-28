@@ -2583,6 +2583,16 @@ class TransactionRepositoryImpl(
                         if (item.operationType == SyncQueueEntity.OP_LOG_CREDIT) {
                             rememberIfCreditSettledDebts(item.id, item.transactionId)
                         }
+                        if (item.operationType == SyncQueueEntity.OP_LOG_REPAYMENT) {
+                            // Money left over after a repayment is a new open row in the payment's month. When that
+                            // month is over, the catch-up carry has to bring it forward.
+                            val sent = syncQueueDao.getById(item.id)?.planJson
+                                ?.let { com.financeautomation.data.remote.AccountingPlanJsonAdapter.fromJson(it) }
+                            if (!sent?.appends.isNullOrEmpty()) {
+                                val paidAt = AccountingRequestJsonAdapter.repaymentRequestFromJson(item.payloadJson).timestamp
+                                deliveredMonths.add(java.time.YearMonth.from(Instant.ofEpochMilli(paidAt).atZone(sheetTimeZone)))
+                            }
+                        }
                         if (item.operationType == SyncQueueEntity.OP_LOG_PAYABLE) {
                             val payReq = AccountingRequestJsonAdapter.payableRequestFromJson(item.payloadJson)
                             val ts = payReq.timestamp
