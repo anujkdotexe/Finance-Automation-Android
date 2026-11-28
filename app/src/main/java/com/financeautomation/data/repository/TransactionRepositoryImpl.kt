@@ -1129,13 +1129,17 @@ class TransactionRepositoryImpl(
                 val req = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson)
                 val res = restoreBeforeVoid(item.transactionId, req)
                 if (res is Result.Success) {
-                    val originalDetail = extractOriginalDetail(item.lastErrorDetail)
-                    qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, item.lastErrorKind, originalDetail)
+                    val updatedReq = req.copy(restorePending = false, hasRestorePendingField = true)
+                    qDao.updatePayloadJson(item.id, AccountingRequestJsonAdapter.voidExpenseRequestToJson(updatedReq))
+                    if (!req.hasRestorePendingField && item.lastErrorDetail?.startsWith("Could not restore from sheet") == true) {
+                        val originalDetail = extractOriginalDetail(item.lastErrorDetail)
+                        qDao.setStatusError(item.id, item.status, item.retryCount, item.lastErrorKind, originalDetail)
+                    }
                 } else if (res is Result.Error) {
-                    val originalDetail = extractOriginalDetail(item.lastErrorDetail)
                     val restoreMsg = res.exception.message ?: res.exception.javaClass.simpleName
-                    val detail = formatRestorePendingError(restoreMsg, originalDetail)
-                    qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, item.retryCount, item.lastErrorKind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
+                    Diagnostics.record("VoidRestore", "Failed to retry restore for void: ${com.financeautomation.core.utils.PrivacyScrubber.scrub(restoreMsg)}")
+                    val updatedReq = req.copy(restorePending = true, hasRestorePendingField = true)
+                    qDao.updatePayloadJson(item.id, AccountingRequestJsonAdapter.voidExpenseRequestToJson(updatedReq))
                 }
             }
         }
@@ -3941,18 +3945,21 @@ class TransactionRepositoryImpl(
         if (item.operationType == SyncQueueEntity.OP_VOID &&
             qDao.getById(item.id)?.status == SyncQueueEntity.STATUS_FAILED
         ) {
-            val failedItem = qDao.getById(item.id) ?: item
-            val originalDetail = extractOriginalDetail(failedItem.lastErrorDetail)
-            val originalKind = failedItem.lastErrorKind
-            val currentRetries = failedItem.retryCount
-            // Until a retry succeeds the sheet still shows the entry, so this device shows it too
-            val res = restoreBeforeVoid(item.transactionId, AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson))
-            if (res is Result.Error) {
-                val restoreMsg = res.exception.message ?: res.exception.javaClass.simpleName
-                val detail = formatRestorePendingError(restoreMsg, originalDetail)
-                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, currentRetries, originalKind, com.financeautomation.core.utils.PrivacyScrubber.scrub(detail))
-            } else {
-                qDao.setStatusError(item.id, SyncQueueEntity.STATUS_FAILED, currentRetries, originalKind, originalDetail)
+            val req = try {
+                AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson)
+            } catch (e: Exception) { null }
+            if (req != null) {
+                // Until a retry succeeds the sheet still shows the entry, so this device shows it too
+                val res = restoreBeforeVoid(item.transactionId, req)
+                if (res is Result.Error) {
+                    val restoreMsg = res.exception.message ?: res.exception.javaClass.simpleName
+                    Diagnostics.record("VoidRestore", "Failed to restore local entry before void: ${com.financeautomation.core.utils.PrivacyScrubber.scrub(restoreMsg)}")
+                    val updatedReq = req.copy(restorePending = true, hasRestorePendingField = true)
+                    qDao.updatePayloadJson(item.id, AccountingRequestJsonAdapter.voidExpenseRequestToJson(updatedReq))
+                } else {
+                    val updatedReq = req.copy(restorePending = false, hasRestorePendingField = true)
+                    qDao.updatePayloadJson(item.id, AccountingRequestJsonAdapter.voidExpenseRequestToJson(updatedReq))
+                }
             }
         }
         return stopRun
@@ -4068,13 +4075,26 @@ class TransactionRepositoryImpl(
             if (detail.contains(ORIGINAL_ERROR_PREFIX) && detail.endsWith(ORIGINAL_ERROR_SUFFIX)) {
                 return detail.substringAfter(ORIGINAL_ERROR_PREFIX).substringBeforeLast(ORIGINAL_ERROR_SUFFIX)
             }
+            if (detail.startsWith("Could not restore from sheet")) {
+                return ""
+            }
             return detail
         }
 
         fun isRestorePending(item: SyncQueueEntity): Boolean {
-            return item.operationType == SyncQueueEntity.OP_VOID &&
-                item.status == SyncQueueEntity.STATUS_FAILED &&
-                item.lastErrorDetail?.startsWith("Could not restore from sheet") == true
+            if (item.operationType != SyncQueueEntity.OP_VOID || item.status != SyncQueueEntity.STATUS_FAILED) {
+                return false
+            }
+            return try {
+                val req = AccountingRequestJsonAdapter.voidExpenseRequestFromJson(item.payloadJson)
+                if (req.hasRestorePendingField) {
+                    req.restorePending
+                } else {
+                    item.lastErrorDetail?.startsWith("Could not restore from sheet") == true
+                }
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 }
