@@ -47,8 +47,11 @@ class GridLimitSheetsServer(private val clock: Clock = Clock.systemUTC()) {
         override fun refreshAccessToken(): String = "test_token"
     }
 
+    fun http(): OkHttpClient =
+        OkHttpClient.Builder().addInterceptor(Interceptor { chain -> respond(chain.request()) }).build()
+
     fun client(): GoogleSheetsClient = GoogleSheetsClient(
-        OkHttpClient.Builder().addInterceptor(Interceptor { chain -> respond(chain.request()) }).build(),
+        http(),
         tokenProvider,
         clock = clock
     )

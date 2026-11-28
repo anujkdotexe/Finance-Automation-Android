@@ -1,5 +1,9 @@
 package com.financeautomation.presentation.screens.drawer
 
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.NoteAdd
+import androidx.compose.material.icons.rounded.SettingsBackupRestore
+import com.financeautomation.presentation.components.ActionRow
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
@@ -295,7 +299,7 @@ fun SyncBackupScreen(
                     ) {
                         Text(stringResource(R.string.fresh_workbook_action_start_empty))
                     }
-                    TextButton(
+                    OutlinedButton(
                         onClick = { showCreateFreshDialog = false },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -704,85 +708,54 @@ fun SyncBackupScreen(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(FinanceTheme.spacing.s)
-                ) {
-                    OutlinedButton(
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    ActionRow(
+                        icon = Icons.Rounded.SettingsBackupRestore,
+                        title = stringResource(R.string.sync_restore_row_title),
+                        subtitle = stringResource(R.string.sync_restore_row_subtitle),
                         onClick = { showRestoreConfirm = true },
-                        enabled = !state.isConfigSyncing,
-                        shape = FinanceTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = stringResource(R.string.sync_restore),
-                            maxLines = 1
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = viewModel::onRegenerateDashboard,
-                    enabled = !state.isRegeneratingDashboard && !state.isProvisioning,
-                    shape = FinanceTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(R.string.sync_regenerate_formulas),
-                        maxLines = 1
+                        enabled = !state.isConfigSyncing
                     )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        viewModel.requestRepairWorkbook()
-                    },
-                    enabled = !state.isProvisioning,
-                    shape = FinanceTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(R.string.action_repair_workbook),
-                        maxLines = 1
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ActionRow(
+                        icon = Icons.Rounded.TableChart,
+                        title = stringResource(R.string.sync_regenerate_formulas),
+                        subtitle = stringResource(R.string.sync_regenerate_formulas_subtitle),
+                        onClick = viewModel::onRegenerateDashboard,
+                        enabled = !state.isRegeneratingDashboard && !state.isProvisioning
                     )
-                }
-
-                OutlinedButton(
-                    onClick = { showCreateFreshDialog = true },
-                    enabled = !state.isProvisioning,
-                    shape = FinanceTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(R.string.action_create_fresh_workbook),
-                        maxLines = 1
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ActionRow(
+                        icon = Icons.Rounded.Build,
+                        title = stringResource(R.string.action_repair_workbook),
+                        subtitle = stringResource(R.string.sync_repair_subtitle),
+                        onClick = { viewModel.requestRepairWorkbook() },
+                        enabled = !state.isProvisioning
                     )
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        coroutineScope.launch {
-                            MonthCsvExporter.exportMonth(context, 0)
-                                .onFailure { e ->
-                                    Diagnostics.record("SyncBackupScreen", "export_failed: ${SyncErrorKind.safeCode("export", e)} ${PrivacyScrubber.scrub(e.message.orEmpty())}")
-                                    snackbarHostState.showSnackbar(
-                                        context.getString(R.string.export_failed, SyncErrorKind.safeCode("export", e))
-                                    )
-                                }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ActionRow(
+                        icon = Icons.Rounded.NoteAdd,
+                        title = stringResource(R.string.action_create_fresh_workbook),
+                        subtitle = stringResource(R.string.sync_fresh_workbook_subtitle),
+                        onClick = { showCreateFreshDialog = true },
+                        enabled = !state.isProvisioning
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    ActionRow(
+                        icon = Icons.Rounded.Share,
+                        title = stringResource(R.string.action_export_this_month),
+                        subtitle = stringResource(R.string.sync_export_subtitle),
+                        onClick = {
+                            coroutineScope.launch {
+                                MonthCsvExporter.exportMonth(context, 0)
+                                    .onFailure { e ->
+                                        Diagnostics.record("SyncBackupScreen", "export_failed: ${SyncErrorKind.safeCode("export", e)} ${PrivacyScrubber.scrub(e.message.orEmpty())}")
+                                        snackbarHostState.showSnackbar(
+                                            context.getString(R.string.export_failed, SyncErrorKind.safeCode("export", e))
+                                        )
+                                    }
+                            }
                         }
-                    },
-                    shape = FinanceTheme.shapes.medium,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Share,
-                        contentDescription = null,
-                        modifier = Modifier.size(FinanceTheme.sizes.iconSmall)
-                    )
-                    Spacer(modifier = Modifier.width(FinanceTheme.spacing.xs))
-                    Text(
-                        text = stringResource(R.string.action_export_this_month),
-                        maxLines = 1
                     )
                 }
 

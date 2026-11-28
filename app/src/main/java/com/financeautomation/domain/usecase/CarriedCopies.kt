@@ -34,6 +34,16 @@ object CarriedCopies {
     }
 
     /**
+     * The first day of the month a copy belongs in when only its text is known: the month after the one it was
+     * carried from, as in a normal carry. Null for any other row.
+     */
+    fun homeMonth(text: String): java.time.LocalDate? {
+        val source = sourceMonthKey(text.removePrefix("[Void] ").trim()) ?: return null
+        val next = source + 1
+        return java.time.LocalDate.of(next / 12, next % 12 + 1, 1)
+    }
+
+    /**
      * For each carried forward row in [originals], the copies that hold its debt in turn, oldest hop first; the last
      * one is where the debt is now. Each hop is carried from a later month than the one before. A copy belongs to one
      * original only, so two expenses with the same name never share a copy. Copies with the original's own date and

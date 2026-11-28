@@ -106,6 +106,27 @@ class SheetGridLimitsTest {
     }
 
     @Test
+    fun theNextDueColumnExistsBeforeTheDashboardReadsIt() = runBlocking {
+        server.addTab("Dashboard", rows = 1000, columns = 32)
+        val subscriptions = server.addTab(SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME, rows = 500, columns = 15)
+        val gateway = DashboardRemoteGatewayImpl(server.client(), okHttpClient = server.http())
+
+        val result = gateway.regenerateDashboard(sheet, emptyList())
+
+        assertEquals(emptyList<String>(), server.rejected)
+        assertTrue("rewrite failed: $result", result is Result.Success)
+        val sent = server.accepted.map { it.toString() }
+        val widened = sent.indexOfFirst {
+            it.contains("updateSheetProperties") && it.contains("\"sheetId\":${subscriptions.id},") &&
+                it.contains("\"columnCount\":16")
+        }
+        val formula = sent.indexOfFirst { it.contains("Subscriptions'!P4") }
+        assertTrue("the tab was never widened", widened >= 0)
+        assertTrue("the Next due formula was never written", formula >= 0)
+        assertTrue("formula written at $formula before the tab was widened at $widened", widened < formula)
+    }
+
+    @Test
     fun newWorkbookIsSetUpWithoutARefusedRequest() = runBlocking {
         server.addTab("Sheet1", rows = 1000, columns = 26)
         val client = server.client()
