@@ -38,6 +38,9 @@ interface TransactionDao {
     @Query("SELECT account, COUNT(*) AS count FROM transactions WHERE timestamp >= :from AND timestamp < :to AND UPPER(status) != 'VOID' GROUP BY account")
     fun getAccountTransactionCounts(from: Long, to: Long): Flow<List<AccountTransactionCount>>
 
+    @Query("SELECT * FROM transactions WHERE owedToMe > 0 AND UPPER(status) = 'PENDING' ORDER BY timestamp ASC")
+    suspend fun getOpenDebits(): List<TransactionEntity> = emptyList()
+
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): TransactionEntity?
 

@@ -27,6 +27,10 @@ class InMemoryTransactionDao : TransactionDao {
     override fun getConfirmedUnsyncedFlow(): Flow<List<TransactionEntity>> = emptyFlow()
     override fun getAccountTransactionCounts(from: Long, to: Long): Flow<List<com.financeautomation.data.local.dao.AccountTransactionCount>> = emptyFlow()
     override suspend fun getById(id: String): TransactionEntity? = rows[id]
+    override suspend fun getOpenDebits(): List<TransactionEntity> =
+        rows.values.filter {
+            it.owedToMe > 0.0 && it.status.equals("Pending", ignoreCase = true)
+        }.sortedBy { it.timestamp }
     override suspend fun getBySheetRowIndex(rowIndex: Int): TransactionEntity? = rows.values.firstOrNull { it.sheetRowIndex == rowIndex }
     override suspend fun getAllBySheetRowIndex(rowIndex: Int): List<TransactionEntity> = rows.values.filter { it.sheetRowIndex == rowIndex }
     override suspend fun getRecentSimilar(minTimestamp: Long, maxTimestamp: Long, minAmount: Double, maxAmount: Double): List<TransactionEntity> = emptyList()
