@@ -1,5 +1,6 @@
 package com.financeautomation.presentation.screens.drawer
 
+import com.financeautomation.presentation.components.ActionRow
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -149,7 +150,7 @@ fun DiagnosticsScreen(
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Row 1: Run sync now
-                    DiagnosticActionRow(
+                    ActionRow(
                         icon = Icons.Rounded.Sync,
                         title = stringResource(R.string.diag_run_sync_now),
                         subtitle = stringResource(R.string.diag_run_sync_now_desc),
@@ -162,7 +163,7 @@ fun DiagnosticsScreen(
                     )
 
                     // Row 2: Run subscription check now
-                    DiagnosticActionRow(
+                    ActionRow(
                         icon = Icons.Rounded.EventRepeat,
                         title = stringResource(R.string.diag_run_sub_check),
                         subtitle = stringResource(R.string.diag_run_sub_check_desc),
@@ -177,7 +178,7 @@ fun DiagnosticsScreen(
                     )
 
                     // Row 3: View sync log
-                    DiagnosticActionRow(
+                    ActionRow(
                         icon = Icons.Rounded.Terminal,
                         title = stringResource(R.string.diag_view_sync_log),
                         subtitle = stringResource(R.string.diag_view_sync_log_desc),
@@ -190,7 +191,7 @@ fun DiagnosticsScreen(
                     )
 
                     // Row 4: Export logs
-                    DiagnosticActionRow(
+                    ActionRow(
                         icon = Icons.Rounded.IosShare,
                         title = stringResource(R.string.diag_export_logs),
                         subtitle = stringResource(R.string.diag_export_logs_desc),
@@ -216,7 +217,7 @@ fun DiagnosticsScreen(
                     )
 
                     // Row 5: Report a problem
-                    DiagnosticActionRow(
+                    ActionRow(
                         icon = Icons.Rounded.BugReport,
                         title = stringResource(R.string.diag_report_problem),
                         subtitle = stringResource(R.string.diag_report_problem_desc),
@@ -241,63 +242,3 @@ fun DiagnosticsScreen(
     }
 }
 
-@Composable
-private fun DiagnosticActionRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = FinanceTheme.sizes.minTouchTarget)
-            .clip(FinanceShapes.medium)
-            .clickable(onClick = onClick)
-            .padding(horizontal = FinanceTheme.spacing.m, vertical = FinanceTheme.spacing.m),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(FinanceTheme.spacing.m)
-        ) {
-            Surface(
-                color = FinanceTheme.colors.surfaceContainerLow,
-                shape = RoundedCornerShape(FinanceTheme.spacing.s),
-                modifier = Modifier.size(FinanceTheme.sizes.buttonHeightMedium)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(FinanceTheme.sizes.icon22)
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = FinanceTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = FinanceTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(FinanceTheme.sizes.iconMedium)
-        )
-    }
-}
