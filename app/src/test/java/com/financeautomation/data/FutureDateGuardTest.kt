@@ -29,7 +29,9 @@ class FutureDateGuardTest {
         Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, _ ->
             calls.add(method.name)
             // No stored entry: an update reads the row it is made on
-            if (method.name == "getById") null else when (method.returnType) {
+            if (method.name == "getById") null
+            else if (method.name == "getOpenDebits") emptyList<Any>()
+            else when (method.returnType) {
                 java.lang.Long.TYPE -> 1L
                 java.lang.Integer.TYPE -> 0
                 java.lang.Boolean.TYPE -> false
