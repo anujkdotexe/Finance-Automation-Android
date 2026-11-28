@@ -2637,25 +2637,25 @@ object SheetProvisioner {
 
         // Number Formats
         // Expected Amount: Col B (1) -> CURRENCY
-        requests.add(createNumberFormatRequest(sheetId, 1, 2, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 1, 2, "CURRENCY", "₹#,##0", "RIGHT", endRow = targetRows))
         // Due Date: Col D (3) -> DATE
-        requests.add(createNumberFormatRequest(sheetId, 3, 4, "DATE", "yyyy-mm-dd", "CENTER", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 3, 4, "DATE", "yyyy-mm-dd", "CENTER", endRow = targetRows))
         // Plain text on Note and Keywords: Col G, H (6 to 8)
-        requests.add(createNumberFormatRequest(sheetId, 6, 8, "TEXT", "@", "LEFT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 6, 8, "TEXT", "@", "LEFT", endRow = targetRows))
         // Per Month: Col I (8) -> CURRENCY
-        requests.add(createNumberFormatRequest(sheetId, 8, 9, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 8, 9, "CURRENCY", "₹#,##0", "RIGHT", endRow = targetRows))
         // Paid This Month: Col J (9) -> CURRENCY
-        requests.add(createNumberFormatRequest(sheetId, 9, 10, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 9, 10, "CURRENCY", "₹#,##0", "RIGHT", endRow = targetRows))
         // Paid This Year: Col K (10) -> CURRENCY
-        requests.add(createNumberFormatRequest(sheetId, 10, 11, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 10, 11, "CURRENCY", "₹#,##0", "RIGHT", endRow = targetRows))
         // Last Paid Date: Col L (11) -> DATE with blank on zero
-        requests.add(createNumberFormatRequest(sheetId, 11, 12, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 11, 12, "DATE", "yyyy-mm-dd;;", "CENTER", endRow = targetRows))
         // Closed Date: Col M (12) -> DATE with blank on zero
-        requests.add(createNumberFormatRequest(sheetId, 12, 13, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 12, 13, "DATE", "yyyy-mm-dd;;", "CENTER", endRow = targetRows))
         // Paid in Total: Col N (13) -> CURRENCY
-        requests.add(createNumberFormatRequest(sheetId, 13, 14, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 13, 14, "CURRENCY", "₹#,##0", "RIGHT", endRow = targetRows))
         // Calculated Next Due: Col P (15) -> DATE with blank on zero
-        requests.add(createNumberFormatRequest(sheetId, 15, 16, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 15, 16, "DATE", "yyyy-mm-dd;;", "CENTER", endRow = targetRows))
 
         // Hide Subscription ID and Calculated Next Due (Col O and Col P, index 14 to 16)
         requests.add(
@@ -2910,15 +2910,15 @@ object SheetProvisioner {
 
         // Number Formats
         // Start Date: Col B (1) -> DATE
-        requests.add(createNumberFormatRequest(sheetId, 1, 2, "DATE", "yyyy-mm-dd", "CENTER", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 1, 2, "DATE", "yyyy-mm-dd", "CENTER", endRow = targetRows))
         // End Date: Col C (2) -> DATE with blank on empty
-        requests.add(createNumberFormatRequest(sheetId, 2, 3, "DATE", "yyyy-mm-dd;;", "CENTER", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 2, 3, "DATE", "yyyy-mm-dd;;", "CENTER", endRow = targetRows))
         // Days: Col E (4) -> NUMBER
-        requests.add(createNumberFormatRequest(sheetId, 4, 5, "NUMBER", "0", "CENTER", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 4, 5, "NUMBER", "0", "CENTER", endRow = targetRows))
         // Total Paid, My Share, Owed To Me, Repaid: Cols F..I (5..9) -> CURRENCY
-        requests.add(createNumberFormatRequest(sheetId, 5, 9, "CURRENCY", "₹#,##0", "RIGHT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 5, 9, "CURRENCY", "₹#,##0", "RIGHT", endRow = targetRows))
         // Top Category: Col J (9) -> TEXT
-        requests.add(createNumberFormatRequest(sheetId, 9, 10, "TEXT", "@", "LEFT", targetRows))
+        requests.add(createNumberFormatRequest(sheetId, 9, 10, "TEXT", "@", "LEFT", endRow = targetRows))
 
         // Hide Trip ID (Col K, index 10)
         requests.add(
@@ -3039,7 +3039,7 @@ object SheetProvisioner {
                 )
             ),
             // Number format for Column P (15..16) as DATE with blank on zero
-            createNumberFormatRequest(sheetId, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1, "DATE", "yyyy-mm-dd;;", "CENTER", 500),
+            createNumberFormatRequest(sheetId, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE, SheetSchemaConstants.COL_INDEX_SUB_CALCULATED_NEXT_DUE + 1, "DATE", "yyyy-mm-dd;;", "CENTER", endRow = targetRowCount),
             // Hide columns 14..16 (Subscription ID and Calculated Next Due)
             mapOf(
                 "updateDimensionProperties" to mapOf(
