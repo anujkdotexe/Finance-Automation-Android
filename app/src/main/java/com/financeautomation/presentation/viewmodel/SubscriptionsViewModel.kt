@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
@@ -32,6 +34,8 @@ data class SubscriptionsUiState(
     val nextDueSubscription: Subscription? = null,
     /** Next due date (epoch day, Asia/Kolkata) per active subscription id. */
     val nextDueByDay: Map<String, Long> = emptyMap(),
+    val nextDueOverdue: Boolean = false,
+    val nextDueEpochDay: Long? = null,
     /** Active subscriptions without a fixed amount; they are left out of [totalMonthlySpend]. */
     val variesAmountCount: Int = 0,
     val isLoading: Boolean = false,
@@ -56,16 +60,69 @@ class SubscriptionsViewModel(
     init {
         observeSuggestions()
         viewModelScope.launch {
-            subscriptionRepository.observeSubscriptions().collectLatest { allSubs ->
-                val active = allSubs.filter { it.active }
-                val paused = allSubs.filter { !it.active }
+            combine(
+                subscriptionRepository.observeSubscriptions(),
+                subscriptionRepository.observeOpenCycles()
+            ) { allSubs, openCycles ->
+                val active = allSubs.filter { it.active && !it.deleted }
+                val paused = allSubs.filter { !it.active && !it.deleted }
 
-                // Calculate total monthly burn
                 val today = todayEpochDay()
                 val schedule = SubscriptionScheduleUseCase()
-                val nextDueByDay = active.mapNotNull { s -> schedule.nextDue(s, today)?.let { s.id to it } }.toMap()
-                val soonest = active.filter { nextDueByDay.containsKey(it.id) }.minByOrNull { nextDueByDay.getValue(it.id) }
-                // A subscription without a fixed amount is unknown, not zero: left out of the total and counted
+
+                val activeIds = active.map { it.id }.toSet()
+                val activeOpenCycles = openCycles.filter {
+                    it.cycle.subscriptionId in activeIds && it.subscription.active && !it.subscription.deleted
+                }
+
+                val nextDueByDay = active.associate { sub ->
+                    val subCycleDays = activeOpenCycles
+                        .filter { it.cycle.subscriptionId == sub.id }
+                        .map { it.cycle.dueEpochDay }
+                    val resolvedCycles = runCatching {
+                        subscriptionRepository.getCyclesInWindow(
+                            fromEpochDay = sub.anchorEpochDay,
+                            toEpochDay = today + 365
+                        ).filter {
+                            it.cycle.subscriptionId == sub.id && (
+                                it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.PAID ||
+                                it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.SKIPPED
+                            )
+                        }.map { it.cycle.dueEpochDay }.toSet()
+                    }.getOrDefault(emptySet())
+                    val targetDay = com.financeautomation.domain.usecase.SubscriptionNextDueCalculator.calculateNextDueEpochDay(
+                        sub = sub,
+                        openCycleEpochDays = subCycleDays,
+                        todayEpochDay = today,
+                        scheduleUseCase = schedule,
+                        resolvedCycleEpochDays = resolvedCycles
+                    )
+                    sub.id to targetDay
+                }.filterValues { it != null }.mapValues { it.value!! }
+
+                val overdueCandidates = active.mapNotNull { sub ->
+                    val day = nextDueByDay[sub.id]
+                    if (day != null && day < today) sub to day else null
+                }.sortedBy { it.second }
+
+                val upcomingCandidates = active.mapNotNull { sub ->
+                    val day = nextDueByDay[sub.id]
+                    if (day != null && day >= today) sub to day else null
+                }.sortedBy { it.second }
+
+                val (nextDueSub, nextDueDay, isOverdue) = when {
+                    overdueCandidates.isNotEmpty() -> {
+                        val oldest = overdueCandidates.first()
+                        Triple(oldest.first, oldest.second, true)
+                    }
+                    upcomingCandidates.isNotEmpty() -> {
+                        val soonest = upcomingCandidates.first()
+                        Triple(soonest.first, soonest.second, false)
+                    }
+                    else -> Triple(null, null, false)
+                }
+
+                // Calculate total monthly burn
                 val totalMonthly = active.filter { it.amount != null }.sumOf { sub ->
                     val amt = sub.amount ?: 0.0
                     when (sub.frequency) {
@@ -77,17 +134,19 @@ class SubscriptionsViewModel(
 
                 _uiState.update { current ->
                     current.copy(
-                        subscriptions = allSubs,
+                        subscriptions = allSubs.filter { !it.deleted },
                         activeSubscriptions = active,
                         pausedSubscriptions = paused,
                         totalMonthlySpend = totalMonthly,
-                        nextDueSubscription = soonest,
+                        nextDueSubscription = nextDueSub,
                         nextDueByDay = nextDueByDay,
+                        nextDueOverdue = isOverdue,
+                        nextDueEpochDay = nextDueDay,
                         variesAmountCount = active.count { it.amount == null },
                         isLoading = false
                     )
                 }
-            }
+            }.collect()
         }
     }
 

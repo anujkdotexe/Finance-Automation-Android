@@ -31,6 +31,8 @@ class FakeConfigSheet(initialRows: List<List<String>> = defaultRows()) {
     /** Every values.get range requested, decoded, in order. */
     val readRanges = mutableListOf<String>()
 
+    var failBatchClear: Boolean = false
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private val tokenProvider = object : TokenProvider {
@@ -52,14 +54,24 @@ class FakeConfigSheet(initialRows: List<List<String>> = defaultRows()) {
     fun indexOfKey(type: String, key: String): Int =
         cells.indexOfFirst { it.getOrNull(0).equals(type, ignoreCase = true) && it.getOrNull(1).equals(key, ignoreCase = true) }
 
-    private fun respond(chain: Interceptor.Chain): Response {
+    fun respond(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val url = URLDecoder.decode(request.url.toString(), "UTF-8")
+        if (failBatchClear && request.method == "POST" && url.contains("values:batchClear")) {
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(500)
+                .message("Internal Server Error")
+                .body("""{"error":{"code":500,"message":"Simulated batchClearValues failure"}}""".toResponseBody("application/json".toMediaType()))
+                .build()
+        }
         val body = when {
             request.method == "GET" && url.contains("/values/") -> valuesGet(url)
             request.method == "GET" -> tabsGet()
             request.method == "PUT" && url.contains("/values/") -> valuesPut(url, readBody(request))
             request.method == "POST" && url.contains("values:batchUpdate") -> valuesBatchUpdate(readBody(request))
+            request.method == "POST" && url.contains("values:batchClear") -> valuesBatchClear(readBody(request))
             else -> "{}"
         }
         return Response.Builder()
@@ -69,6 +81,23 @@ class FakeConfigSheet(initialRows: List<List<String>> = defaultRows()) {
             .message("OK")
             .body(body.toResponseBody("application/json".toMediaType()))
             .build()
+    }
+
+    private fun valuesBatchClear(body: String): String {
+        val obj: JsonObject = json.parseToJsonElement(body).jsonObject
+        obj["ranges"]?.jsonArray?.forEach { rangeElement ->
+            val range = rangeElement.jsonPrimitive.content
+            val r = parseRange(range)
+            val lastRow = minOf(r.endRow ?: cells.size, cells.size)
+            for (rowNumber in r.startRow..lastRow) {
+                val row = cells.getOrNull(rowNumber - 1) ?: continue
+                val endCol = r.endCol ?: (row.size - 1)
+                for (colIdx in r.startCol..minOf(endCol, row.size - 1)) {
+                    row[colIdx] = ""
+                }
+            }
+        }
+        return "{}"
     }
 
     private fun readBody(request: okhttp3.Request): String {

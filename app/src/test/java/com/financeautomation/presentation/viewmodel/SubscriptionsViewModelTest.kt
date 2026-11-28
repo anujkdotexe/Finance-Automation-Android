@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -269,6 +270,191 @@ class SubscriptionsViewModelTest {
         val cycle = cycles.first()
         assertEquals(may10, cycle.dueEpochDay)
         assertEquals(SubscriptionCycleState.SKIPPED, cycle.state)
+    }
+
+    @Test
+    fun nextDue_dueToday_showsUpcomingNotOverdue() = runTest {
+        val today = java.time.LocalDate.of(2026, 11, 28).toEpochDay()
+        val todayMillis = java.time.LocalDate.of(2026, 11, 28).atStartOfDay(SubscriptionScheduleUseCase.IST).toInstant().toEpochMilli()
+
+        val testVm = SubscriptionsViewModel(subscriptionRepository = repo, clock = { todayMillis })
+
+        val sub = Subscription(
+            id = "sub_today",
+            name = "Netflix",
+            amount = 649.0,
+            frequency = SubscriptionFrequency.MONTHLY,
+            anchorEpochDay = today,
+            account = "HDFC",
+            active = true
+        )
+        repo.addSubscription(sub)
+        repo.addCycle("sub_today", today, SubscriptionCycleState.DUE)
+        advanceUntilIdle()
+
+        val state = testVm.uiState.value
+        assertEquals("Netflix", state.nextDueSubscription?.name)
+        assertEquals(today, state.nextDueEpochDay)
+        assertFalse("Due today must not be marked overdue", state.nextDueOverdue)
+    }
+
+    @Test
+    fun nextDue_overdueByOneDay_showsOverdue() = runTest {
+        val today = java.time.LocalDate.of(2026, 11, 28).toEpochDay()
+        val todayMillis = java.time.LocalDate.of(2026, 11, 28).atStartOfDay(SubscriptionScheduleUseCase.IST).toInstant().toEpochMilli()
+
+        val testVm = SubscriptionsViewModel(subscriptionRepository = repo, clock = { todayMillis })
+
+        val sub = Subscription(
+            id = "sub_overdue_1",
+            name = "Spotify",
+            amount = 119.0,
+            frequency = SubscriptionFrequency.MONTHLY,
+            anchorEpochDay = today - 1,
+            account = "ICICI",
+            active = true
+        )
+        repo.addSubscription(sub)
+        repo.addCycle("sub_overdue_1", today - 1, SubscriptionCycleState.DUE)
+        advanceUntilIdle()
+
+        val state = testVm.uiState.value
+        assertEquals("Spotify", state.nextDueSubscription?.name)
+        assertEquals(today - 1, state.nextDueEpochDay)
+        assertTrue("Overdue by one day must be clearly marked overdue", state.nextDueOverdue)
+    }
+
+    @Test
+    fun nextDue_paidAfterDue_notOverdue() = runTest {
+        val today = java.time.LocalDate.of(2026, 11, 28).toEpochDay()
+        val todayMillis = java.time.LocalDate.of(2026, 11, 28).atStartOfDay(SubscriptionScheduleUseCase.IST).toInstant().toEpochMilli()
+
+        val testVm = SubscriptionsViewModel(subscriptionRepository = repo, clock = { todayMillis })
+
+        val sub = Subscription(
+            id = "sub_paid",
+            name = "Gym",
+            amount = 1500.0,
+            frequency = SubscriptionFrequency.MONTHLY,
+            anchorEpochDay = today - 1,
+            account = "HDFC",
+            active = true
+        )
+        repo.addSubscription(sub)
+        // Cycle from yesterday was paid
+        repo.addCycle("sub_paid", today - 1, SubscriptionCycleState.PAID, transactionId = "txn_123")
+        // Next cycle is upcoming in 29 days
+        repo.addCycle("sub_paid", today + 29, SubscriptionCycleState.DUE)
+        advanceUntilIdle()
+
+        val state = testVm.uiState.value
+        assertEquals("Gym", state.nextDueSubscription?.name)
+        assertEquals(today + 29, state.nextDueEpochDay)
+        assertFalse("Paid cycle must not be marked overdue", state.nextDueOverdue)
+    }
+
+    @Test
+    fun nextDue_dismissed_notOverdue() = runTest {
+        val today = java.time.LocalDate.of(2026, 11, 28).toEpochDay()
+        val todayMillis = java.time.LocalDate.of(2026, 11, 28).atStartOfDay(SubscriptionScheduleUseCase.IST).toInstant().toEpochMilli()
+
+        val testVm = SubscriptionsViewModel(subscriptionRepository = repo, clock = { todayMillis })
+
+        val sub = Subscription(
+            id = "sub_dismissed",
+            name = "Cloud Storage",
+            amount = 130.0,
+            frequency = SubscriptionFrequency.MONTHLY,
+            anchorEpochDay = today - 1,
+            account = "Google",
+            active = true
+        )
+        repo.addSubscription(sub)
+        // Cycle from yesterday was dismissed/skipped
+        repo.addCycle("sub_dismissed", today - 1, SubscriptionCycleState.SKIPPED)
+        // Next cycle is upcoming in 29 days
+        repo.addCycle("sub_dismissed", today + 29, SubscriptionCycleState.DUE)
+        advanceUntilIdle()
+
+        val state = testVm.uiState.value
+        assertEquals("Cloud Storage", state.nextDueSubscription?.name)
+        assertEquals(today + 29, state.nextDueEpochDay)
+        assertFalse("Dismissed cycle must not be marked overdue", state.nextDueOverdue)
+    }
+
+    @Test
+    fun nextDue_paused_neverShows() = runTest {
+        val today = java.time.LocalDate.of(2026, 11, 28).toEpochDay()
+        val todayMillis = java.time.LocalDate.of(2026, 11, 28).atStartOfDay(SubscriptionScheduleUseCase.IST).toInstant().toEpochMilli()
+
+        val testVm = SubscriptionsViewModel(subscriptionRepository = repo, clock = { todayMillis })
+
+        val sub = Subscription(
+            id = "sub_paused",
+            name = "Paused Sub",
+            amount = 500.0,
+            frequency = SubscriptionFrequency.MONTHLY,
+            anchorEpochDay = today - 1,
+            account = "HDFC",
+            active = false // Paused!
+        )
+        repo.addSubscription(sub)
+        repo.addCycle("sub_paused", today - 1, SubscriptionCycleState.DUE)
+        advanceUntilIdle()
+
+        val state = testVm.uiState.value
+        assertNull("Paused subscription must never show in Next Due", state.nextDueSubscription)
+        assertFalse(state.nextDueOverdue)
+    }
+
+    @Test
+    fun nextDue_twoOverdue_showsOldestOverdue() = runTest {
+        val today = java.time.LocalDate.of(2026, 11, 28).toEpochDay()
+        val todayMillis = java.time.LocalDate.of(2026, 11, 28).atStartOfDay(SubscriptionScheduleUseCase.IST).toInstant().toEpochMilli()
+
+        val testVm = SubscriptionsViewModel(subscriptionRepository = repo, clock = { todayMillis })
+
+        val subA = Subscription(
+            id = "sub_a",
+            name = "Sub A Older",
+            amount = 100.0,
+            frequency = SubscriptionFrequency.MONTHLY,
+            anchorEpochDay = today - 5,
+            account = "HDFC",
+            active = true
+        )
+        val subB = Subscription(
+            id = "sub_b",
+            name = "Sub B Newer",
+            amount = 200.0,
+            frequency = SubscriptionFrequency.MONTHLY,
+            anchorEpochDay = today - 2,
+            account = "HDFC",
+            active = true
+        )
+        repo.addSubscription(subA)
+        repo.addSubscription(subB)
+        repo.addCycle("sub_a", today - 5, SubscriptionCycleState.DUE)
+        repo.addCycle("sub_b", today - 2, SubscriptionCycleState.DUE)
+        advanceUntilIdle()
+
+        val state = testVm.uiState.value
+        assertEquals("Must pick oldest overdue subscription", "Sub A Older", state.nextDueSubscription?.name)
+        assertEquals(today - 5, state.nextDueEpochDay)
+        assertTrue("Must be marked overdue", state.nextDueOverdue)
+    }
+
+    @Test
+    fun nextDue_none_showsNull() = runTest {
+        val today = java.time.LocalDate.of(2026, 11, 28).toEpochDay()
+        val todayMillis = java.time.LocalDate.of(2026, 11, 28).atStartOfDay(SubscriptionScheduleUseCase.IST).toInstant().toEpochMilli()
+
+        val testVm = SubscriptionsViewModel(subscriptionRepository = repo, clock = { todayMillis })
+        advanceUntilIdle()
+
+        val state = testVm.uiState.value
+        assertNull("Empty subscriptions must show null next due", state.nextDueSubscription)
+        assertFalse(state.nextDueOverdue)
     }
 }
 

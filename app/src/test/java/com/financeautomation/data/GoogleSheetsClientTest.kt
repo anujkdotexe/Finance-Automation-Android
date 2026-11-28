@@ -1421,4 +1421,63 @@ class GoogleSheetsClientTest {
         assertEquals(1, novTab.payables.size)
         assertEquals("pay_nov_modern_32", novTab.payables.first().uuid)
     }
+
+    @Test
+    fun testReadLedgerSnapshot_nonPositionalMissingL3_isMarkedIncomplete() = runBlocking {
+        val client = createMockClient { request ->
+            val url = request.url.toString()
+            val method = request.method
+
+            when {
+                method == "GET" && url.contains("/test_sheet_id?") -> {
+                    val body = """{
+                        "spreadsheetId": "test_sheet_id",
+                        "sheets": [
+                            {"properties": {"sheetId": 101, "title": "Nov26", "gridProperties": {"rowCount": 1000, "columnCount": 32}}}
+                        ]
+                    }"""
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody(jsonMediaType))
+                        .build()
+                }
+                method == "GET" && url.contains("values:batchGet") -> {
+                    // Return fewer ranges than requested to trigger defensive non-positional matching,
+                    // and omit L3:L3.
+                    val body = """{
+                        "valueRanges": [
+                            {"range": "'Nov26'!A4:K", "majorDimension": "ROWS", "values": [[46331, 0.5, "HDFC", "Fuel", "", "Fuel", 500.0, "Personal", 500.0, 0.0, "Settled"]]},
+                            {"range": "'Nov26'!AC4:AC", "majorDimension": "ROWS", "values": [["uuid_1"]]},
+                            {"range": "'Nov26'!M4:T", "majorDimension": "ROWS", "values": []},
+                            {"range": "'Nov26'!V4:AB", "majorDimension": "ROWS", "values": []}
+                        ]
+                    }"""
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(body.toResponseBody(jsonMediaType))
+                        .build()
+                }
+                else -> {
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{}""".toResponseBody(jsonMediaType))
+                        .build()
+                }
+            }
+        }
+
+        val snapshotRes = client.readLedgerSnapshot("test_sheet_id")
+        assertTrue("Must succeed in returning snapshot", snapshotRes is Result.Success)
+        val snapshot = (snapshotRes as Result.Success).data
+        assertFalse("Snapshot must be marked incomplete when non-positional and L3 is missing", snapshot.isComplete)
+    }
 }

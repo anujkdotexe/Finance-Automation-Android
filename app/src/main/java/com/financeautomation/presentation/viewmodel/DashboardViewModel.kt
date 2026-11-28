@@ -100,6 +100,7 @@ data class DashboardUiState(
     val queuedItems: List<QueuedItem> = emptyList(),
     val isHintDismissed: Boolean = false,
     val isSyncing: Boolean = false,
+    val lastSyncTimestamp: Long? = null,
     val syncMessage: UiText? = null,
     val errorMessage: UiText? = null
 )
@@ -263,6 +264,7 @@ class DashboardViewModel(
         observeData()
         loadHintDismissed()
         observeWorkbookReplacedNotice()
+        observeLastSyncTimestamp()
     }
 
     private fun observeWorkbookReplacedNotice() {
@@ -274,6 +276,15 @@ class DashboardViewModel(
                 } else if (WorkbookReplacedNotice.isReplacedNotice(_uiState.value.syncMessage)) {
                     _uiState.update { it.copy(syncMessage = null) }
                 }
+            }
+        }
+    }
+
+    private fun observeLastSyncTimestamp() {
+        val prefs = preferencesRepository ?: return
+        viewModelScope.launch(ioDispatcher) {
+            prefs.getLastSyncTimestamp().collect { timestamp ->
+                _uiState.update { it.copy(lastSyncTimestamp = timestamp) }
             }
         }
     }

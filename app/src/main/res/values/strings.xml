@@ -364,6 +364,14 @@
     <string name="sync_not_connected">Not connected</string>
     <string name="sync_open_in_sheets">Open in Sheets</string>
     <string name="sync_last_sync">Last sync</string>
+    <string name="sync_not_synced_yet">Not synced yet</string>
+    <string name="sync_synced_just_now">Synced just now</string>
+    <string name="sync_synced_minutes_ago">Synced %1$dm ago</string>
+    <string name="sync_synced_hours_ago">Synced %1$dh ago</string>
+    <string name="sync_synced_days_ago">Synced %1$dd ago</string>
+    <string name="sync_waiting_count">%1$d waiting to sync</string>
+    <string name="sync_offline_waiting_count">Offline, %1$d waiting to sync</string>
+    <string name="sync_offline">Offline</string>
     <string name="sync_btn_sync_now">Sync now</string>
     <string name="sync_btn_backup_now">Back up now</string>
     <string name="sync_btn_check_all_months">Check all months</string>
@@ -416,10 +424,13 @@
     <string name="sub_per_month">/ month</string>
     <string name="sub_active_title">Active subscriptions</string>
     <string name="sub_next_due">Next due %1$s</string>
+    <string name="sub_next_due_overdue">Next due %1$s (Overdue)</string>
+    <string name="sub_overdue_label">Overdue</string>
     <string name="sub_paused_label">Paused</string>
     <string name="sub_no_due_date">No due date</string>
     <string name="sub_total_excludes_varies">%1$d without a fixed amount, not in this total</string>
     <string name="sub_next_due_formatted">Next due %1$s, %2$s</string>
+    <string name="sub_next_due_overdue_formatted">Next due %1$s, %2$s (Overdue)</string>
     <string name="sub_paused_title">Paused subscriptions</string>
     <string name="sub_empty_title">No active subscriptions</string>
     <string name="sub_empty_subtitle">Tap Add to track a recurring payment</string>
@@ -1125,6 +1136,8 @@
     <string name="edit_blocked_debt_carried">Edit not saved. This debt was carried forward, so its amount, split, date and description cannot be changed here.</string>
     <string name="edit_blocked_sheet_changed">Edit not saved. This entry changed in the sheet. The values in the sheet are kept; check them and edit again if needed.</string>
     <string name="void_blocked_sheet_error">Cannot void this expense because the sheet could not be verified. Please retry.</string>
+    <string name="void_blocked_carried_copy">This is a carried copy of a debt from %1$s. Void the original entry in %1$s instead.</string>
+    <string name="void_blocked_carried_copy_plain">This is a carried copy of a debt from an earlier month. Void the original entry there instead.</string>
     <string name="confirm_sign_out_title">Sign out?</string>
     <string name="confirm_sign_out_message">Are you sure you want to sign out? You will need to link your Google account again to sync.</string>
     <string name="confirm_archive_account_title">Archive %1$s?</string>

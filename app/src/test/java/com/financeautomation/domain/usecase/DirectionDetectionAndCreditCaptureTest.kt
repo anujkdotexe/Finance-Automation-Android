@@ -215,6 +215,7 @@ class DirectionDetectionAndCreditCaptureTest {
         override suspend fun recoverRetryableFailedItems(): Int = 0
         override suspend fun countPendingOperations(opType: String): Int = 0
         override suspend fun updatePlanJson(id: Long, planJson: String?) {}
+        override suspend fun updatePayloadJson(id: Long, payloadJson: String) {}
         override suspend fun updateTransactionId(oldTransactionId: String, newTransactionId: String) {}
         override suspend fun updatePayloadJsonId(oldId: String, newId: String) {}
         override suspend fun updatePlanJsonId(oldId: String, newId: String) {}

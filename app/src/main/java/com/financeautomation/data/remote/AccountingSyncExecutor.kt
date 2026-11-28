@@ -15,14 +15,21 @@ import com.financeautomation.data.local.entity.SyncQueueEntity
 import java.time.Instant
 import com.financeautomation.domain.model.AccountingPlan
 import com.financeautomation.domain.model.CarryForwardRequest
+import com.financeautomation.domain.model.CellEdit
 import com.financeautomation.domain.model.LedgerDebit
 import com.financeautomation.domain.model.LedgerPayable
 import com.financeautomation.domain.model.LogCreditRequest
 import com.financeautomation.domain.model.LogPayableRequest
 import com.financeautomation.domain.model.LogRepaymentRequest
+import com.financeautomation.domain.model.NewRow
 import com.financeautomation.domain.model.TableType
 import com.financeautomation.domain.model.YearCloseRequest
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import com.financeautomation.domain.usecase.CarryForwardUseCase
+import com.financeautomation.domain.usecase.CarriedDebtChain
+import com.financeautomation.domain.usecase.CarriedResolution
 import com.financeautomation.domain.usecase.NettingUseCase
 import com.financeautomation.domain.usecase.RepaymentWaterfallUseCase
 import com.financeautomation.domain.usecase.SettlementWaterfallUseCase
@@ -31,16 +38,23 @@ import com.financeautomation.domain.usecase.StoredPlanReplay
 import com.financeautomation.domain.usecase.VoidTransactionUseCase
 import com.financeautomation.domain.usecase.YearCloseUseCase
 import com.financeautomation.domain.utils.AccountingUtils
+import com.financeautomation.domain.utils.Tolerances
 import java.util.Locale
 import java.util.UUID
 
 private val MONTH_TAB_REGEX = Regex("""^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(\d{2})$""", RegexOption.IGNORE_CASE)
+private val ROW_REF_REGEX = Regex("""^(?:'([^']+)'|([^'!]+))!(?:Row)?(\d+)(?:\s*[\[\(]([^\]\)]+)[\]\)])?$""", RegexOption.IGNORE_CASE)
 
 data class PayableOutcome(
     val netAmount: Double,
     val fullyRepaid: Boolean,
     val dateSerial: Int?
 )
+
+private sealed interface WorkbookReplayAction {
+    data object SkipAlreadyWritten : WorkbookReplayAction
+    data class Send(val plan: AccountingPlan, val movedFrom: List<ChainRow>) : WorkbookReplayAction
+}
 
 /**
  * Handles two-phase durable execution of complex accounting operations in the sync queue:
@@ -130,46 +144,232 @@ open class AccountingSyncExecutor(
         spreadsheetId: String,
         tabName: String
     ): Result<Unit> {
+        val req = AccountingRequestJsonAdapter.creditRequestFromJson(item.payloadJson)
+        val saved = item.planJson?.let { AccountingPlanJsonAdapter.fromJson(it) }
+            ?.takeUnless { it.edits.isEmpty() && it.appends.isEmpty() }
+        if (saved != null) return replayStoredPlan(item.id, spreadsheetId, saved, reqTimestamp = req.timestamp)
+
+        val dateSerial = DateSerialUtils.toDateSerial(req.timestamp)
+        val timeSerial = DateSerialUtils.toTimeSerial(req.timestamp)
+
+        val snapRes = googleSheetsClient.readLedgerSnapshot(spreadsheetId)
+        if (snapRes is Result.Error) {
+            return Result.Error(snapRes.exception)
+        }
+        val snapshot = (snapRes as Result.Success).data
+        if (!snapshot.isComplete) {
+            return Result.Error(java.io.IOException("The sheet read was incomplete"))
+        }
+        val allDebits = mapDebitsFromSnapshot(snapshot)
+
+        var nextSnapshot: LedgerWorkbookSnapshot? = null
+        var movedOriginals = emptyList<ChainRow>()
+        val next = creditInNextWorkbook(req, dateSerial, timeSerial, allDebits, snapshot.monthTabs, tabName, spreadsheetId)
+        if (next is Result.Error) return Result.Error(next.exception)
+        val nextResult = (next as Result.Success).data
+
         val plan: AccountingPlan
-        if (item.planJson != null) {
-            plan = AccountingPlanJsonAdapter.fromJson(item.planJson)
+        if (nextResult != null) {
+            plan = nextResult.first.withInflowUuid(item.transactionId)
+            nextSnapshot = nextResult.second
+            movedOriginals = nextResult.third
         } else {
-            val req = AccountingRequestJsonAdapter.creditRequestFromJson(item.payloadJson)
-            val dateSerial = DateSerialUtils.toDateSerial(req.timestamp)
-            val timeSerial = DateSerialUtils.toTimeSerial(req.timestamp)
-
-            val snapRes = googleSheetsClient.readLedgerSnapshot(spreadsheetId)
-            if (snapRes is Result.Error) {
-                return Result.Error(snapRes.exception)
-            }
-            val allDebits = mapDebitsFromSnapshot((snapRes as Result.Success).data)
-
-            val lineageRecords = resolveLineageDao().getAll().map { it.toDomain() }
-            val resolveCarriedFn: (LedgerDebit) -> LedgerDebit? = { carriedRow ->
-                carryForwardUseCase.resolveCarriedDebit(carriedRow, allDebits, lineageRecords)
-            }
-
-            plan = settlementWaterfallUseCase(
-                settler = req.settler,
-                amount = req.amount,
-                explicitRefs = req.explicitRefs,
-                creditDateSerial = dateSerial,
-                creditTimeSerial = timeSerial,
-                account = req.account,
-                inflowType = req.inflowType,
-                reason = req.reason,
-                tabName = tabName,
-                allDebits = allDebits,
-                resolveCarriedFn = resolveCarriedFn
-            ).withInflowUuid(item.transactionId)
-                .let { StoredPlanReplay.withExpectedValues(it, allDebits, emptyList()) }
-
-            val planJson = AccountingPlanJsonAdapter.toJson(plan)
-            resolveSyncQueueDao().updatePlanJson(item.id, planJson)
+            plan = planCredit(req, tabName, allDebits, dateSerial, timeSerial)
+                .withInflowUuid(item.transactionId)
+                .copy(sourceWorkbookId = spreadsheetId)
         }
 
-        return if (item.planJson != null) replayStoredPlan(item.id, spreadsheetId, plan)
-        else applyAccountingPlan(spreadsheetId, plan)
+        val planJson = AccountingPlanJsonAdapter.toJson(plan)
+        resolveSyncQueueDao().updatePlanJson(item.id, planJson)
+
+        val applied = applyAccountingPlan(spreadsheetId, plan, nextSpreadsheetId = plan.workbookId)
+        if (applied is Result.Success && nextSnapshot != null) {
+            alignLocalAfterReplay(
+                snapshot.copy(monthTabs = snapshot.monthTabs + nextSnapshot.monthTabs),
+                plan,
+                movedOriginals
+            )
+        }
+        return applied
+    }
+
+    private suspend fun planCredit(
+        req: LogCreditRequest,
+        tabName: String,
+        debits: List<LedgerDebit>,
+        dateSerial: Int,
+        timeSerial: Double
+    ): AccountingPlan {
+        val lineageRecords = resolveLineageDao().getAll().map { it.toDomain() }
+        val resolveCarriedFn: (LedgerDebit) -> LedgerDebit? = { carriedRow ->
+            carryForwardUseCase.resolveCarriedDebit(carriedRow, debits, lineageRecords)
+        }
+        return settlementWaterfallUseCase(
+            settler = req.settler,
+            amount = req.amount,
+            explicitRefs = req.explicitRefs,
+            creditDateSerial = dateSerial,
+            creditTimeSerial = timeSerial,
+            account = req.account,
+            inflowType = req.inflowType,
+            reason = req.reason,
+            tabName = tabName,
+            allDebits = debits,
+            resolveCarriedFn = resolveCarriedFn
+        ).let { StoredPlanReplay.withExpectedValues(it, debits, emptyList()) }
+    }
+
+    internal fun matchesExplicitRef(explicitRefs: List<String>, debit: LedgerDebit): Boolean {
+        if (explicitRefs.isEmpty()) return false
+        val debitUuid = debit.uuid?.trim().orEmpty()
+        val tabRowRef = "${debit.tab}!Row${debit.row}".lowercase()
+        val quotedTabRowRef = "'${debit.tab}'!Row${debit.row}".lowercase()
+        for (ref in explicitRefs) {
+            val trimmed = ref.trim()
+            if (trimmed.isEmpty()) continue
+            if (debitUuid.isNotEmpty() && trimmed.equals(debitUuid, ignoreCase = true)) return true
+            val match = ROW_REF_REGEX.matchEntire(trimmed)
+            if (match != null) {
+                val embeddedUuid = match.groupValues.getOrNull(4)?.trim().orEmpty()
+                if (embeddedUuid.isNotEmpty()) {
+                    if (debitUuid.isNotEmpty()) {
+                        if (embeddedUuid.equals(debitUuid, ignoreCase = true)) return true
+                        // When the reference carries an id and the debit has a different non-blank id,
+                        // do not fall through to match by tab and row.
+                        continue
+                    }
+                }
+                val tabName = (match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match.groupValues.getOrNull(2) ?: "").trim()
+                val rowNum = match.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
+                if (debit.tab.equals(tabName, ignoreCase = true) && debit.row == rowNum) {
+                    return true
+                }
+            } else {
+                val lower = trimmed.lowercase()
+                if (lower == tabRowRef || lower == quotedTabRowRef) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * A settlement from a friend dated last year can arrive after the year carry moved their debt to the next workbook.
+     * Both workbooks are searched before planning. Only debts carried over from before the payment count there:
+     * CarriedDebtChain proves the carried copy, so an untouched copy is paid and new debts are never touched.
+     * Success with null means there is no such debt; an error means it could not be looked up or read, and the entry is retried.
+     */
+    private suspend fun creditInNextWorkbook(
+        req: LogCreditRequest,
+        paidSerial: Int,
+        timeSerial: Double,
+        currentDebits: List<LedgerDebit>,
+        currentTabs: List<MonthTabSnapshot>,
+        currentTabName: String,
+        currentSpreadsheetId: String
+    ): Result<Triple<AccountingPlan, LedgerWorkbookSnapshot, List<ChainRow>>?> {
+        val hasCarriedDebt = currentDebits.any { d ->
+            d.status.equals("Carried Fwd", ignoreCase = true) &&
+                (matchesExplicitRef(req.explicitRefs, d) ||
+                    (req.settler.isNotBlank() && AccountingUtils.tokens(d.companions).any { AccountingUtils.eq(it, req.settler) }))
+        }
+        val nextYear = DateSerialUtils.fromDateSerial(paidSerial).year + 1
+        val nextYearStarted = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.of("Asia/Kolkata")).year >= nextYear
+        if (!hasCarriedDebt && !nextYearStarted) {
+            return Result.Success(null)
+        }
+
+        val provider = nextWorkbookIdProvider ?: return Result.Success(null)
+
+        val workbookId = try {
+            provider(nextYear)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            return Result.Error(e)
+        }
+        if (workbookId.isNullOrBlank()) return Result.Success(null)
+
+        val read = googleSheetsClient.readLedgerSnapshot(workbookId)
+        if (read is Result.Error) return Result.Error(read.exception)
+        val snapshot = (read as Result.Success).data
+        if (!snapshot.isComplete) {
+            return Result.Error(java.io.IOException("The next year's sheet read was incomplete"))
+        }
+
+        val currentChainRows = currentTabs.flatMap { m -> m.debits.map { it.toChainRow(m.tabName) } }
+        val nextChainRows = snapshot.monthTabs.flatMap { m -> m.debits.map { it.toChainRow(m.tabName) } }
+        val allChainRows = currentChainRows + nextChainRows
+
+        val nextDebits = mapDebitsFromSnapshot(snapshot)
+        val provenCopies = mutableListOf<LedgerDebit>()
+        val movedOriginals = mutableListOf<ChainRow>()
+
+        // Debits carried forward in the current workbook that match the settler or explicit refs
+        val candidateOriginals = currentDebits.filter { d ->
+            d.status.equals("Carried Fwd", ignoreCase = true) &&
+                (matchesExplicitRef(req.explicitRefs, d) ||
+                    (req.settler.isNotBlank() && AccountingUtils.tokens(d.companions).any { AccountingUtils.eq(it, req.settler) }))
+        }
+
+        for (original in candidateOriginals) {
+            val originalRow = original.toChainRow(original.tab)
+            val res = CarriedDebtChain.resolve(originalRow, allChainRows, original.owed)
+            if (res is CarriedResolution.Untouched) {
+                val live = res.copies.last()
+                val liveDebit = nextDebits.firstOrNull { it.tab.equals(live.tab, ignoreCase = true) && it.row == live.row }
+                if (liveDebit != null && (liveDebit.dateSerial ?: 0) <= paidSerial) {
+                    provenCopies.add(liveDebit)
+                    movedOriginals.add(originalRow)
+                    movedOriginals.addAll(res.copies.dropLast(1))
+                }
+            }
+        }
+
+        if (provenCopies.isEmpty()) return Result.Success(null)
+
+        // Find open old year debts (not carried) matching settler or explicit refs
+        val openOldDebits = currentDebits.filter { d ->
+            (d.status.equals("Pending", ignoreCase = true) || d.status.equals("Partial", ignoreCase = true)) &&
+                d.owed > 0.0 &&
+                (matchesExplicitRef(req.explicitRefs, d) ||
+                    (req.settler.isNotBlank() && AccountingUtils.tokens(d.companions).any { AccountingUtils.eq(it, req.settler) }))
+        }
+
+        // Plan ONCE over open old year debts plus proven carried copies, oldest first (RepaymentOrder)
+        val allCandidateDebits = (openOldDebits + provenCopies).distinctBy { "${it.tab}!Row${it.row}" }
+            .sortedWith(com.financeautomation.domain.usecase.RepaymentOrder.debits)
+
+        val mappedRefs = req.explicitRefs.map { ref ->
+            val orig = candidateOriginals.firstOrNull { matchesExplicitRef(listOf(ref), it) }
+            if (orig != null) {
+                val res = CarriedDebtChain.resolve(orig.toChainRow(orig.tab), allChainRows, orig.owed)
+                if (res is CarriedResolution.Untouched) {
+                    val live = res.copies.last()
+                    "'${live.tab}'!Row${live.row}"
+                } else ref
+            } else ref
+        }
+
+        // The income row stays in the workbook and month tab of its own date (currentTabName)
+        val plan = planCredit(
+            req = req.copy(explicitRefs = mappedRefs),
+            tabName = currentTabName,
+            debits = allCandidateDebits,
+            dateSerial = paidSerial,
+            timeSerial = timeSerial
+        )
+        if (plan.edits.isEmpty() && plan.appends.isEmpty()) return Result.Success(null)
+        return Result.Success(
+            Triple(
+                plan.copy(
+                    workbookId = workbookId,
+                    sourceWorkbookId = currentSpreadsheetId,
+                    nextWorkbookId = workbookId,
+                    nextYear = nextYear
+                ),
+                snapshot,
+                movedOriginals
+            )
+        )
     }
 
     /**
@@ -370,12 +570,12 @@ open class AccountingSyncExecutor(
         spreadsheetId: String,
         tabName: String
     ): Result<Unit> {
+        val req = AccountingRequestJsonAdapter.repaymentRequestFromJson(item.payloadJson)
         // An older build could save a plan with nothing in it. Nothing of it was written, so it is planned again.
         val saved = item.planJson?.let { AccountingPlanJsonAdapter.fromJson(it) }
             ?.takeUnless { it.edits.isEmpty() && it.appends.isEmpty() }
-        if (saved != null) return replayStoredPlan(item.id, spreadsheetId, saved)
+        if (saved != null) return replayStoredPlan(item.id, spreadsheetId, saved, reqTimestamp = req.timestamp)
 
-        val req = AccountingRequestJsonAdapter.repaymentRequestFromJson(item.payloadJson)
         val dateSerial = DateSerialUtils.toDateSerial(req.timestamp)
 
         val snapRes = googleSheetsClient.readLedgerSnapshot(spreadsheetId)
@@ -385,18 +585,41 @@ open class AccountingSyncExecutor(
         val snapshot = (snapRes as Result.Success).data
 
         var plan = planRepayment(req, tabName, mapPayablesFromSnapshot(snapshot))
+            .copy(sourceWorkbookId = spreadsheetId)
         var nextSnapshot: LedgerWorkbookSnapshot? = null
+        var sourceSpreadsheetId: String? = null
         if (plan.edits.isEmpty() && plan.appends.isEmpty()) {
-            val next = repaymentInNextWorkbook(req, dateSerial)
+            val next = repaymentInNextWorkbook(req, dateSerial, spreadsheetId, tabName)
             if (next is Result.Error) return Result.Error(next.exception)
             val found = (next as Result.Success).data
                 ?: return Result.Error(com.financeautomation.core.utils.NoOpenDebtException())
             plan = found.first
             nextSnapshot = found.second
+        } else if (plan.excess > Tolerances.MONEY_LEFT) {
+            val excessReq = req.copy(amount = plan.excess, explicitRef = null)
+            val next = repaymentInNextWorkbook(excessReq, dateSerial, spreadsheetId, tabName)
+            if (next is Result.Error) return Result.Error(next.exception)
+            val found = (next as Result.Success).data
+            if (found != null) {
+                val (nextPlan, nextSnap) = found
+                nextSnapshot = nextSnap
+                val combinedEdits = plan.edits + nextPlan.edits
+                val combinedAppends = nextPlan.appends
+                plan = plan.copy(
+                    edits = combinedEdits,
+                    appends = combinedAppends,
+                    excess = nextPlan.excess,
+                    workbookId = nextPlan.workbookId,
+                    sourceWorkbookId = spreadsheetId,
+                    nextWorkbookId = nextPlan.nextWorkbookId,
+                    nextYear = nextPlan.nextYear
+                )
+                sourceSpreadsheetId = spreadsheetId
+            }
         }
         resolveSyncQueueDao().updatePlanJson(item.id, AccountingPlanJsonAdapter.toJson(plan))
 
-        val applied = applyAccountingPlan(plan.workbookId ?: spreadsheetId, plan)
+        val applied = applyAccountingPlan(spreadsheetId, plan, nextSpreadsheetId = plan.workbookId)
         if (applied is Result.Success && nextSnapshot != null) {
             // The local debts of both workbooks follow: the old rows are carried and the copies now hold the debt
             alignLocalAfterReplay(
@@ -436,12 +659,12 @@ open class AccountingSyncExecutor(
      */
     private suspend fun repaymentInNextWorkbook(
         req: com.financeautomation.domain.model.LogRepaymentRequest,
-        paidSerial: Int
+        paidSerial: Int,
+        currentSpreadsheetId: String,
+        paymentTab: String
     ): Result<Pair<AccountingPlan, LedgerWorkbookSnapshot>?> {
         val nextYear = DateSerialUtils.fromDateSerial(paidSerial).year + 1
-        val currentYear = java.time.Instant.ofEpochMilli(clock()).atZone(java.time.ZoneId.of("Asia/Kolkata")).year
-        val provider = nextWorkbookIdProvider
-        if (nextYear > currentYear || provider == null) return Result.Success(null)
+        val provider = nextWorkbookIdProvider ?: return Result.Success(null)
 
         val workbookId = try {
             provider(nextYear)
@@ -461,18 +684,24 @@ open class AccountingSyncExecutor(
             val owedSince = row.dateIncurredSerial
             row.whatFor.startsWith("[Carried from", ignoreCase = true) && owedSince != null && owedSince <= paidSerial
         }
-        // Money left over after the debts is recorded in the latest month that holds one of them
-        val tab = carriedOver
-            .filter { row ->
-                (row.status == "Pending" || row.status == "Partial") &&
-                    AccountingUtils.tokens(row.paidBy).any { AccountingUtils.eq(it, req.creditor) }
-            }
-            .maxByOrNull { parseMonthKey(it.tab) ?: 0 }?.tab
-            ?: return Result.Success(null)
+        val hasOpenCarriedDebt = carriedOver.any { row ->
+            (row.status == "Pending" || row.status == "Partial") &&
+                AccountingUtils.tokens(row.paidBy).any { AccountingUtils.eq(it, req.creditor) }
+        }
+        if (!hasOpenCarriedDebt) return Result.Success(null)
 
-        val plan = planRepayment(req, tab, carriedOver)
+        // Money left over after the debts was spent on the payment date, so its row stays in the payment's own
+        // month and year. Only the debt edits go to the next year's workbook.
+        val plan = planRepayment(req, paymentTab, carriedOver)
         if (plan.edits.isEmpty()) return Result.Success(null)
-        return Result.Success(plan.copy(workbookId = workbookId) to snapshot)
+        return Result.Success(
+            plan.copy(
+                workbookId = workbookId,
+                sourceWorkbookId = currentSpreadsheetId,
+                nextWorkbookId = workbookId,
+                nextYear = nextYear
+            ) to snapshot
+        )
     }
 
     /**
@@ -481,47 +710,134 @@ open class AccountingSyncExecutor(
      * go to its live row, and when what was saved cannot be proven nothing is written at all. A row that says
      * "Carried Fwd" is never set open again. Appended rows are found by their ids and are never added twice.
      */
-    suspend fun replayStoredPlan(itemId: Long, spreadsheetId: String, plan: AccountingPlan): Result<Unit> {
-        val targetId = plan.workbookId ?: spreadsheetId
-        // Without edits there is nothing another change could have moved
-        if (plan.edits.isEmpty()) return applyAccountingPlan(targetId, plan)
+    suspend fun replayStoredPlan(
+        itemId: Long,
+        spreadsheetId: String,
+        plan: AccountingPlan,
+        reqTimestamp: Long? = null
+    ): Result<Unit> {
+        val sourceId = plan.sourceWorkbookId ?: spreadsheetId
+        val nextId = plan.nextWorkbookId ?: if (plan.workbookId != null && plan.workbookId != spreadsheetId) plan.workbookId else null
 
-        val snapRes = googleSheetsClient.readLedgerSnapshot(targetId)
-        if (snapRes is Result.Error) return Result.Error(snapRes.exception)
-        val snapshot = (snapRes as Result.Success).data
-        if (!snapshot.isComplete) {
-            return Result.Error(java.io.IOException("The sheet read was incomplete; the saved entry was not sent"))
-        }
-        val debits = snapshot.monthTabs.flatMap { month -> month.debits.map { it.toChainRow(month.tabName) } }
-        val payables = snapshot.monthTabs.flatMap { month -> month.payables.map { it.toChainRow(month.tabName) } }
-
-        return when (val outcome = StoredPlanReplay.check(plan, debits, payables)) {
-            StoredPlanReplay.Outcome.Unprovable ->
-                Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
-            is StoredPlanReplay.Outcome.AlreadyWritten -> {
-                // The new rows are sent before the edits. Amounts that read as written prove nothing about them:
-                // something else may have set the same amounts before this entry's own rows were ever sent.
-                val added = allAppendsOnSheet(targetId, snapshot, plan.appends)
-                if (added is Result.Error) return Result.Error(added.exception)
-                if (!(added as Result.Success).data) {
-                    return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
+        val effectiveNextYear: Int? = plan.nextYear ?: run {
+            val ts = reqTimestamp ?: runCatching {
+                val item = resolveSyncQueueDao().getById(itemId)
+                item?.payloadJson?.let { json ->
+                    val root = kotlinx.serialization.json.Json.parseToJsonElement(json).jsonObject
+                    root["timestamp"]?.jsonPrimitive?.longOrNull
                 }
-                applyPlanToLocalDatabase(outcome.local)
-                alignLocalAfterReplay(snapshot, outcome.local, emptyList())
-                Result.Success(Unit)
-            }
-            is StoredPlanReplay.Outcome.Send -> {
-                if (outcome.movedFrom.isNotEmpty()) {
-                    // Saved before the write: if the reply is lost, the next attempt must look at the rows written now
-                    resolveSyncQueueDao().updatePlanJson(itemId, AccountingPlanJsonAdapter.toJson(outcome.plan))
-                }
-                // A row that has since been moved to another month is not added a second time
-                val unsent = outcome.plan.appends.filterNot { isInSnapshot(snapshot, it) }
-                val written = applyAccountingPlan(targetId, outcome.plan.copy(appends = unsent))
-                if (written is Result.Success) alignLocalAfterReplay(snapshot, outcome.plan, outcome.movedFrom)
-                written
+            }.getOrNull()
+            ts?.let {
+                java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.of("Asia/Kolkata")).year + 1
             }
         }
+
+        if (nextId != null && nextId != sourceId && effectiveNextYear == null) {
+            return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
+        }
+
+        fun targetForTab(tab: String): Result<String> {
+            return resolveWorkbookForTab(tab, sourceId, nextId, effectiveNextYear)
+        }
+
+        // Partition edits and appends by target workbook
+        val distinctWbs = mutableListOf<String>()
+        for (tab in plan.edits.map { it.tab } + plan.appends.map { it.tab }) {
+            val wbRes = targetForTab(tab)
+            if (wbRes is Result.Error) return Result.Error(wbRes.exception)
+            val wb = (wbRes as Result.Success).data
+            if (!distinctWbs.contains(wb)) distinctWbs.add(wb)
+        }
+        val targetId = distinctWbs.firstOrNull { it != sourceId } ?: sourceId
+        if (distinctWbs.isEmpty()) distinctWbs.add(sourceId)
+
+        // Read snapshots for all target workbooks
+        val snapshots = mutableMapOf<String, LedgerWorkbookSnapshot>()
+        for (wb in distinctWbs) {
+            val sRes = googleSheetsClient.readLedgerSnapshot(wb)
+            if (sRes is Result.Error) return Result.Error(sRes.exception)
+            val sData = (sRes as Result.Success).data
+            if (!sData.isComplete) {
+                return Result.Error(java.io.IOException("The sheet read for $wb was incomplete; the saved entry was not sent"))
+            }
+            snapshots[wb] = sData
+        }
+
+        val actions = mutableMapOf<String, WorkbookReplayAction>()
+        var updatedPlan = plan
+
+        for (wb in distinctWbs) {
+            val wbEdits = plan.edits.filter { (targetForTab(it.tab) as? Result.Success)?.data == wb }
+            val wbAppends = plan.appends.filter { (targetForTab(it.tab) as? Result.Success)?.data == wb }
+            if (wbEdits.isEmpty() && wbAppends.isEmpty()) {
+                actions[wb] = WorkbookReplayAction.SkipAlreadyWritten
+                continue
+            }
+
+            val snap = snapshots[wb]!!
+
+            if (wbEdits.isEmpty()) {
+                val allPresent = allAppendsOnSheet(wb, snap, wbAppends)
+                if (allPresent is Result.Error) return Result.Error(allPresent.exception)
+                if ((allPresent as Result.Success).data) {
+                    actions[wb] = WorkbookReplayAction.SkipAlreadyWritten
+                } else {
+                    val unsent = wbAppends.filterNot { isInSnapshot(snap, it) }
+                    actions[wb] = WorkbookReplayAction.Send(plan.copy(edits = emptyList(), appends = unsent), emptyList())
+                }
+            } else {
+                val debits = snap.monthTabs.flatMap { month -> month.debits.map { it.toChainRow(month.tabName) } }
+                val payables = snap.monthTabs.flatMap { month -> month.payables.map { it.toChainRow(month.tabName) } }
+                val wbPlan = plan.copy(edits = wbEdits, appends = wbAppends)
+
+                when (val outcome = StoredPlanReplay.check(wbPlan, debits, payables)) {
+                    StoredPlanReplay.Outcome.Unprovable ->
+                        return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
+                    is StoredPlanReplay.Outcome.AlreadyWritten -> {
+                        val added = allAppendsOnSheet(wb, snap, wbAppends)
+                        if (added is Result.Error) return Result.Error(added.exception)
+                        if (!(added as Result.Success).data) {
+                            return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
+                        }
+                        actions[wb] = WorkbookReplayAction.SkipAlreadyWritten
+                    }
+                    is StoredPlanReplay.Outcome.Send -> {
+                        if (outcome.movedFrom.isNotEmpty()) {
+                            val otherEdits = updatedPlan.edits.filterNot { (targetForTab(it.tab) as? Result.Success)?.data == wb }
+                            updatedPlan = updatedPlan.copy(edits = otherEdits + outcome.plan.edits)
+                            resolveSyncQueueDao().updatePlanJson(itemId, AccountingPlanJsonAdapter.toJson(updatedPlan))
+                        }
+                        val unsent = outcome.plan.appends.filterNot { isInSnapshot(snap, it) }
+                        actions[wb] = WorkbookReplayAction.Send(outcome.plan.copy(appends = unsent), outcome.movedFrom)
+                    }
+                }
+            }
+        }
+
+        // Apply writes to workbooks that need sending
+        val allMovedFrom = mutableListOf<ChainRow>()
+        for (wb in distinctWbs) {
+            val action = actions[wb] ?: continue
+            when (action) {
+                WorkbookReplayAction.SkipAlreadyWritten -> { /* already on sheet, skip */ }
+                is WorkbookReplayAction.Send -> {
+                    allMovedFrom.addAll(action.movedFrom)
+                    val writeRes = writePlanToSingleWorkbook(wb, action.plan)
+                    if (writeRes is Result.Error) return writeRes
+                }
+            }
+        }
+
+        // When all writes succeed (or were already written), update local DB and align
+        val combinedSnapshot = if (distinctWbs.size > 1 && snapshots.containsKey(sourceId) && snapshots.containsKey(targetId)) {
+            snapshots[targetId]!!.copy(monthTabs = snapshots[sourceId]!!.monthTabs + snapshots[targetId]!!.monthTabs)
+        } else {
+            snapshots[targetId] ?: snapshots.values.first()
+        }
+
+        applyPlanToLocalDatabase(updatedPlan)
+        alignLocalAfterReplay(combinedSnapshot, updatedPlan, allMovedFrom)
+        return Result.Success(Unit)
     }
 
     /** Whether the row an append adds is in any month tab that was read, wherever it has been moved or sorted to. */
@@ -574,6 +890,11 @@ open class AccountingSyncExecutor(
     private fun LedgerDebitRow.toChainRow(tab: String) = ChainRow(
         uuid = uuid.orEmpty(), tab = tab, row = rowNumber, text = description, party = companions,
         dateSerial = dateSerial, timeSerial = timeSerial, amount = owedToMe, status = status
+    )
+
+    private fun LedgerDebit.toChainRow(tab: String) = ChainRow(
+        uuid = uuid.orEmpty(), tab = tab, row = row, text = item, party = companions,
+        dateSerial = dateSerial, timeSerial = timeSerial, amount = owed, status = status
     )
 
     private fun LedgerPayableRow.toChainRow(tab: String) = ChainRow(
@@ -755,9 +1076,16 @@ open class AccountingSyncExecutor(
         }
 
         // Apply plan: appends to target, source status edits to source (or target) workbook
+        val targetYear = targetKey?.let { it / 12 }
         val applyResult = applyAccountingPlan(
             spreadsheetId = spreadsheetId,
-            plan = AccountingPlan(edits = edits, appends = appends),
+            plan = AccountingPlan(
+                edits = edits,
+                appends = appends,
+                sourceWorkbookId = sourceSpreadsheetId,
+                nextWorkbookId = spreadsheetId,
+                nextYear = targetYear
+            ),
             sourceSpreadsheetId = sourceSpreadsheetId
         )
         if (applyResult is Result.Success) {
@@ -946,10 +1274,26 @@ open class AccountingSyncExecutor(
         fun isBlankAt(row: Int): Boolean = row >= 4 && row - 4 < cells.size && cells[row - 4].isEmpty()
     }
 
-    private suspend fun applyAccountingPlan(
+    internal fun resolveWorkbookForTab(
+        tab: String,
+        sourceWorkbookId: String,
+        nextWorkbookId: String?,
+        nextYear: Int?
+    ): Result<String> {
+        if (nextWorkbookId == null || nextWorkbookId == sourceWorkbookId) {
+            return Result.Success(sourceWorkbookId)
+        }
+        val tabYear = parseMonthKey(tab)?.let { it / 12 }
+            ?: return Result.Success(sourceWorkbookId)
+        if (nextYear == null) {
+            return Result.Error(com.financeautomation.core.utils.UnprovableReplayException())
+        }
+        return Result.Success(if (tabYear == nextYear) nextWorkbookId else sourceWorkbookId)
+    }
+
+    suspend fun writePlanToSingleWorkbook(
         spreadsheetId: String,
-        plan: AccountingPlan,
-        sourceSpreadsheetId: String? = null
+        plan: AccountingPlan
     ): Result<Unit> {
         // Appends first
         for (append in plan.appends) {
@@ -958,16 +1302,22 @@ open class AccountingSyncExecutor(
                 TableType.INFLOW -> SheetSchemaConstants.COL_LETTER_INFLOW_UUID to SheetSchemaConstants.COL_LETTER_INFLOW_UUID_V1
                 TableType.PAYABLE -> SheetSchemaConstants.COL_LETTER_PAYABLE_UUID to SheetSchemaConstants.COL_LETTER_PAYABLE_UUID_V1
             }
-            val existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuid, append.uuid)
-                .let { res ->
-                    if (res is Result.Success && res.data == null) {
-                        googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuidV1, append.uuid)
-                    } else res
-                }
-            if (existingCheck is Result.Success && existingCheck.data != null) {
+            var existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuid, append.uuid)
+            // A tab of the older layout can end before the newer id column
+            val columnIsBeyondTheTab = existingCheck is Result.Error &&
+                existingCheck.exception.message?.contains("exceeds grid limits", ignoreCase = true) == true
+            if (columnIsBeyondTheTab || (existingCheck is Result.Success && existingCheck.data == null)) {
+                existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, append.tab, colUuidV1, append.uuid)
+            }
+            if (existingCheck is Result.Error) {
+                val error = existingCheck.exception
+                return Result.Error(
+                    if (error is MalformedResponseException) java.io.IOException("The id read was incomplete", error)
+                    else error
+                )
+            }
+            if ((existingCheck as Result.Success).data != null) {
                 continue
-            } else if (existingCheck is Result.Error) {
-                return Result.Error(existingCheck.exception)
             }
 
             val appendRes = when (append.table) {
@@ -981,18 +1331,8 @@ open class AccountingSyncExecutor(
             }
         }
 
-        // Edits second (partitioned by spreadsheet if cross-workbook rollover)
+        // Edits second
         if (plan.edits.isNotEmpty()) {
-            val editsByTarget = plan.edits.groupBy { edit ->
-                if (sourceSpreadsheetId != null && sourceSpreadsheetId != spreadsheetId) {
-                    sourceSpreadsheetId
-                } else {
-                    spreadsheetId
-                }
-            }
-
-            // Every edit is applied to the row that currently holds its entry id, never to a remembered row number.
-            // Each id column is read once per tab for the whole apply.
             val settledUuidByRow = mutableMapOf<Pair<String, Int>, String>()
             for (settled in plan.settled) {
                 if (!settled.uuid.isNullOrBlank()) settledUuidByRow[Pair(settled.tab, settled.row)] = settled.uuid
@@ -1006,67 +1346,104 @@ open class AccountingSyncExecutor(
                 "AB" to SheetSchemaConstants.COL_INDEX_PAYABLE_DATE_REPAID
             )
 
-            for ((targetId, edits) in editsByTarget) {
-                val rangesWithValues = LinkedHashMap<String, List<List<Any?>>>()
-                val formatReqs = mutableListOf<Map<String, Any?>>()
-                var tabIdsMap: Map<String, Int>? = null
+            val rangesWithValues = LinkedHashMap<String, List<List<Any?>>>()
+            val formatReqs = mutableListOf<Map<String, Any?>>()
+            var tabIdsMap: Map<String, Int>? = null
 
-                for (edit in edits) {
-                    val expectedUuid = edit.uuid?.takeIf { it.isNotBlank() }
-                        ?: settledUuidByRow[Pair(edit.tab, edit.row)]?.takeIf { isDebitColumn(edit.column) }
-                    val actualRow = if (expectedUuid == null) {
-                        // An older stored plan without ids: keep the planned row
-                        edit.row
-                    } else {
-                        val (primaryCol, legacyCol) = uuidColumnsFor(edit.column)
-                        val primary = loadUuidColumn(columnCache, targetId, edit.tab, primaryCol)
-                        if (primary is Result.Error) return Result.Error(primary.exception)
-                        val primaryColumn = (primary as Result.Success).data
-                        var found = primaryColumn.rowById[expectedUuid.trim().lowercase()]
-                        if (found == null) {
-                            val legacy = loadUuidColumn(columnCache, targetId, edit.tab, legacyCol)
-                            if (legacy is Result.Error) return Result.Error(legacy.exception)
-                            found = (legacy as Result.Success).data.rowById[expectedUuid.trim().lowercase()]
-                        }
-                        // Both id columns were read in full: the row is really gone from this tab. Not retried.
-                        // An older row written before ids existed has a blank id cell at the planned row: keep the planned row.
-                        if (found == null && primaryColumn.isBlankAt(edit.row)) found = edit.row
-                        found ?: return Result.Error(IllegalStateException("Sheet row moved or removed in ${edit.tab}; edit not applied"))
+            for (edit in plan.edits) {
+                val expectedUuid = edit.uuid?.takeIf { it.isNotBlank() }
+                    ?: settledUuidByRow[Pair(edit.tab, edit.row)]?.takeIf { isDebitColumn(edit.column) }
+                val actualRow = if (expectedUuid == null) {
+                    // An older stored plan without ids: keep the planned row
+                    edit.row
+                } else {
+                    val (primaryCol, legacyCol) = uuidColumnsFor(edit.column)
+                    val primary = loadUuidColumn(columnCache, spreadsheetId, edit.tab, primaryCol)
+                    if (primary is Result.Error) return Result.Error(primary.exception)
+                    val primaryColumn = (primary as Result.Success).data
+                    var found = primaryColumn.rowById[expectedUuid.trim().lowercase()]
+                    if (found == null) {
+                        val legacy = loadUuidColumn(columnCache, spreadsheetId, edit.tab, legacyCol)
+                        if (legacy is Result.Error) return Result.Error(legacy.exception)
+                        found = (legacy as Result.Success).data.rowById[expectedUuid.trim().lowercase()]
                     }
-                    rangesWithValues["'${edit.tab}'!${edit.column}$actualRow"] = listOf(listOf(edit.value))
-
-                    val colIdx = dateCols[edit.column.uppercase()]
-                    if (colIdx != null && actualRow > 0) {
-                        if (tabIdsMap == null) {
-                            val tabsRes = googleSheetsClient.getSheetTabsWithIds(targetId)
-                            tabIdsMap = if (tabsRes is Result.Success) tabsRes.data else emptyMap()
-                        }
-                        val tabSheetId = tabIdsMap[edit.tab]
-                        if (tabSheetId != null) {
-                            formatReqs.add(
-                                SheetProvisioner.createNumberFormatRequest(
-                                    sheetId = tabSheetId,
-                                    startCol = colIdx,
-                                    endCol = colIdx + 1,
-                                    formatType = "DATE",
-                                    pattern = "dd/mm/yyyy",
-                                    align = "CENTER",
-                                    startRow = actualRow - 1,
-                                    endRow = actualRow
-                                )
-                            )
-                        }
-                    }
+                    // Both id columns were read in full: the row is really gone from this tab. Not retried.
+                    // An older row written before ids existed has a blank id cell at the planned row: keep the planned row.
+                    if (found == null && primaryColumn.isBlankAt(edit.row)) found = edit.row
+                    found ?: return Result.Error(IllegalStateException("Sheet row moved or removed in ${edit.tab}; edit not applied"))
                 }
-                val editRes = googleSheetsClient.batchUpdateValues(targetId, rangesWithValues)
-                if (editRes is Result.Error) return Result.Error(editRes.exception)
-                if (formatReqs.isNotEmpty()) {
-                    val formatRes = googleSheetsClient.batchUpdate(targetId, formatReqs)
-                    if (formatRes is Result.Error) {
-                        Diagnostics.record("AccountingSyncExecutor", "Format cell date error: ${formatRes.exception.javaClass.simpleName}")
+                rangesWithValues["'${edit.tab}'!${edit.column}$actualRow"] = listOf(listOf(edit.value))
+
+                val colIdx = dateCols[edit.column.uppercase()]
+                if (colIdx != null && actualRow > 0) {
+                    if (tabIdsMap == null) {
+                        val tabsRes = googleSheetsClient.getSheetTabsWithIds(spreadsheetId)
+                        tabIdsMap = if (tabsRes is Result.Success) tabsRes.data else emptyMap()
+                    }
+                    val tabSheetId = tabIdsMap[edit.tab]
+                    if (tabSheetId != null) {
+                        formatReqs.add(
+                            SheetProvisioner.createNumberFormatRequest(
+                                sheetId = tabSheetId,
+                                startCol = colIdx,
+                                endCol = colIdx + 1,
+                                formatType = "DATE",
+                                pattern = "dd/mm/yyyy",
+                                align = "CENTER",
+                                startRow = actualRow - 1,
+                                endRow = actualRow
+                            )
+                        )
                     }
                 }
             }
+            val editRes = googleSheetsClient.batchUpdateValues(spreadsheetId, rangesWithValues)
+            if (editRes is Result.Error) return Result.Error(editRes.exception)
+            if (formatReqs.isNotEmpty()) {
+                val formatRes = googleSheetsClient.batchUpdate(spreadsheetId, formatReqs)
+                if (formatRes is Result.Error) {
+                    Diagnostics.record("AccountingSyncExecutor", "Format cell date error: ${formatRes.exception.javaClass.simpleName}")
+                }
+            }
+        }
+        return Result.Success(Unit)
+    }
+
+    private suspend fun applyAccountingPlan(
+        spreadsheetId: String,
+        plan: AccountingPlan,
+        sourceSpreadsheetId: String? = null,
+        nextSpreadsheetId: String? = null
+    ): Result<Unit> {
+        val sourceId = plan.sourceWorkbookId ?: sourceSpreadsheetId ?: spreadsheetId
+        val nextId = plan.nextWorkbookId ?: plan.workbookId ?: nextSpreadsheetId
+        val nextYear = plan.nextYear
+
+        val appendsByWb = LinkedHashMap<String, MutableList<NewRow>>()
+        for (append in plan.appends) {
+            val wbRes = resolveWorkbookForTab(append.tab, sourceId, nextId, nextYear)
+            if (wbRes is Result.Error) return Result.Error(wbRes.exception)
+            val wb = (wbRes as Result.Success).data
+            appendsByWb.getOrPut(wb) { mutableListOf() }.add(append)
+        }
+
+        val editsByWb = LinkedHashMap<String, MutableList<CellEdit>>()
+        for (edit in plan.edits) {
+            val wbRes = resolveWorkbookForTab(edit.tab, sourceId, nextId, nextYear)
+            if (wbRes is Result.Error) return Result.Error(wbRes.exception)
+            val wb = (wbRes as Result.Success).data
+            editsByWb.getOrPut(wb) { mutableListOf() }.add(edit)
+        }
+
+        val allWbs = (appendsByWb.keys + editsByWb.keys).distinct().ifEmpty { listOf(sourceId) }
+
+        for (wb in allWbs) {
+            val wbPlan = plan.copy(
+                edits = editsByWb[wb] ?: emptyList(),
+                appends = appendsByWb[wb] ?: emptyList()
+            )
+            val writeRes = writePlanToSingleWorkbook(wb, wbPlan)
+            if (writeRes is Result.Error) return writeRes
         }
 
         // Apply plan edits and settled references locally to Room database

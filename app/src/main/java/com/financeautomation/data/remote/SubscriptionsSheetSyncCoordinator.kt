@@ -272,7 +272,31 @@ open class SubscriptionsSheetSyncCoordinator(
         try {
             val accounts = accountRepository?.getAllAccounts(includeArchived = false)?.map { it.name } ?: emptyList()
             val activeSubs = subscriptionRepository.getActiveSubscriptions()
-            val res = googleSheetsClient.writeSubscriptionsTab(spreadsheetId, activeSubs, accounts)
+            val todayEpochDay = LocalDate.now(clock).toEpochDay()
+            val scheduleUseCase = com.financeautomation.domain.usecase.SubscriptionScheduleUseCase()
+            val nextDueMap = activeSubs.associate { sub ->
+                val allCyclesInWindow = subscriptionRepository.getCyclesInWindow(
+                    fromEpochDay = sub.anchorEpochDay,
+                    toEpochDay = todayEpochDay + 365
+                ).filter { it.cycle.subscriptionId == sub.id }
+                val openCycles = allCyclesInWindow.filter {
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.DUE ||
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.NEEDS_REVIEW
+                }.map { it.cycle.dueEpochDay }
+                val resolvedCycles = allCyclesInWindow.filter {
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.PAID ||
+                    it.cycle.state == com.financeautomation.domain.model.SubscriptionCycleState.SKIPPED
+                }.map { it.cycle.dueEpochDay }.toSet()
+                val nextDue = com.financeautomation.domain.usecase.SubscriptionNextDueCalculator.calculateNextDueEpochDay(
+                    sub = sub,
+                    openCycleEpochDays = openCycles,
+                    todayEpochDay = todayEpochDay,
+                    scheduleUseCase = scheduleUseCase,
+                    resolvedCycleEpochDays = resolvedCycles
+                )
+                sub.id to nextDue
+            }
+            val res = googleSheetsClient.writeSubscriptionsTab(spreadsheetId, activeSubs, accounts, nextDueEpochDays = nextDueMap)
             if (res is Result.Success) {
                 for (sub in activeSubs) {
                     saveBaseHash(sub.id, computeSubHash(sub))

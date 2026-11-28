@@ -180,6 +180,9 @@ class TransactionRepositorySyncTest {
         override suspend fun updatePlanJson(id: Long, planJson: String?) {
             queue[id]?.let { queue[id] = it.copy(planJson = planJson) }
         }
+        override suspend fun updatePayloadJson(id: Long, payloadJson: String) {
+            queue[id]?.let { queue[id] = it.copy(payloadJson = payloadJson) }
+        }
         override suspend fun updateTransactionId(oldTransactionId: String, newTransactionId: String) {
             queue.values.filter { it.transactionId == oldTransactionId }.forEach {
                 queue[it.id] = it.copy(transactionId = newTransactionId)
@@ -300,6 +303,13 @@ class TransactionRepositorySyncTest {
         override suspend fun getPreference(key: String): String? = null
         override suspend fun setPreference(key: String, value: String?, isDirty: Boolean) {}
         override suspend fun deletePreference(key: String) {}
+
+        var lastSyncTimestamp: Long? = null
+        override fun getLastSyncTimestamp(): Flow<Long?> = flowOf(lastSyncTimestamp)
+        override suspend fun getLastSyncTimestampSync(): Long? = lastSyncTimestamp
+        override suspend fun setLastSyncTimestamp(timestamp: Long) {
+            lastSyncTimestamp = timestamp
+        }
     }
 
     private class CountingSheetsMock {
@@ -384,18 +394,24 @@ class TransactionRepositorySyncTest {
                     method == "GET" && (url.contains("L3%3AL3") || url.contains("L3:L3") || url.contains("!L3")) -> {
                         """{"range":"'Sheet'!L3:L3","majorDimension":"ROWS","values":[["Note"]]}"""
                     }
-                    // findRowByUuid: AD3:AD or legacy AC3:AC
-                    method == "GET" && (url.contains("AD3") || url.contains("AD") || url.contains("AC3") || url.contains("AC")) && url.contains("/values/") -> {
-                        val matchingEntries = writtenUuids.entries.filter { it.key.startsWith("AD") || it.key.startsWith("AC") }
+                    // findRowByUuid: AD/AE/AF or legacy AC/AD/AE
+                    method == "GET" && (url.contains("AD") || url.contains("AC") || url.contains("AE") || url.contains("AF")) && url.contains("/values/") -> {
+                        val col = when {
+                            url.contains("AF") -> "AF"
+                            url.contains("AE") -> "AE"
+                            url.contains("AD") -> "AD"
+                            else -> "AC"
+                        }
+                        val matchingEntries = writtenUuids.entries.filter { it.key.startsWith(col) }
                         if (matchingEntries.isEmpty()) {
-                            """{"range":"'Sheet'!AD3:AD","majorDimension":"ROWS","values":[]}"""
+                            """{"range":"'Sheet'!${col}4:$col","majorDimension":"ROWS","values":[]}"""
                         } else {
                             val maxRow = writtenUuids.keys.mapNotNull { Regex("""\d+""").find(it)?.value?.toIntOrNull() }.maxOrNull() ?: 10
                             val rows = (4..maxRow).map { rowIdx ->
-                                val uuid = writtenUuids["AD$rowIdx"] ?: writtenUuids["AC$rowIdx"] ?: ""
+                                val uuid = writtenUuids["$col$rowIdx"] ?: ""
                                 if (uuid.isNotEmpty()) "[\"$uuid\"]" else "[\"\"]"
                             }
-                            """{"range":"'Sheet'!AD4:AD","majorDimension":"ROWS","values":[${rows.joinToString(",")}]}"""
+                            """{"range":"'Sheet'!${col}4:$col","majorDimension":"ROWS","values":[${rows.joinToString(",")}]}"""
                         }
                     }
                     // getCellString for AD or AC column
@@ -537,6 +553,101 @@ class TransactionRepositorySyncTest {
 
         // Verify exactly ONE appendDebit occurred for the split expense
         assertEquals("Split expense must yield exactly ONE appendDebit call", 1, mock.appendDebitCount.get())
+        assertNotNull(prefs.lastSyncTimestamp)
+        assertTrue(prefs.lastSyncTimestamp!! > 0L)
+    }
+
+    @Test
+    fun testSyncSuccessUpdatesLastSyncTimestampWithInjectedClock() = runBlocking {
+        val tDao = FakeTransactionDao()
+        val qDao = FakeSyncQueueDao()
+        val prefs = FakePreferencesRepository()
+        val mock = CountingSheetsMock()
+        val sheets = mock.createClient()
+        val fixedClockTime = 1_700_000_123_456L
+
+        val repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            accountingSyncExecutor = com.financeautomation.testutil.createTestAccountingSyncExecutor(
+                sheetsClient = sheets,
+                syncQueueDao = qDao,
+                transactionDao = tDao
+            ),
+            clock = { fixedClockTime },
+            ioDispatcher = Dispatchers.IO
+        )
+
+        val splitTxn = Transaction(
+            id = "txn_sync_clock_test",
+            timestamp = 1794387699000L,
+            dateSerial = 46338,
+            timeSerial = 0.598,
+            account = "SBI",
+            merchant = "Dinner",
+            tripTag = "",
+            category = "Food & Drink",
+            totalAmount = 100.0,
+            companions = "Personal",
+            myShare = 100.0,
+            owedToMe = 0.0,
+            status = TransactionStatus.SETTLED,
+            sourcePackage = "manual",
+            reviewState = ReviewState.CONFIRMED,
+            syncState = SyncState.PENDING,
+            sheetRowIndex = null,
+            isPossibleDuplicate = false
+        )
+
+        repo.insertTransaction(splitTxn)
+        assertNull(prefs.lastSyncTimestamp)
+
+        val syncResult = repo.syncPendingTransactions()
+        assertTrue(syncResult is Result.Success)
+        assertEquals(fixedClockTime, prefs.lastSyncTimestamp)
+    }
+
+    @Test
+    fun testEmptyQueueAndFailingReadLeavesOldLastSyncTimestamp() = runBlocking {
+        val tDao = FakeTransactionDao()
+        val qDao = FakeSyncQueueDao()
+        val prefs = FakePreferencesRepository("sheet_1")
+        val oldTimestamp = 1_600_000_000_000L
+        prefs.setLastSyncTimestamp(oldTimestamp)
+
+        val newClockTime = 1_700_000_999_999L
+
+        val mock = CountingSheetsMock()
+        mock.customGetHandler = { url ->
+            throw java.io.IOException("Simulated offline/read failure")
+        }
+        val sheets = mock.createClient()
+
+        val repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            accountingSyncExecutor = com.financeautomation.testutil.createTestAccountingSyncExecutor(
+                sheetsClient = sheets,
+                syncQueueDao = qDao,
+                transactionDao = tDao
+            ),
+            clock = { newClockTime },
+            ioDispatcher = Dispatchers.IO
+        )
+
+        // Queue is completely empty
+        val syncResult = repo.syncPendingTransactions(userInitiated = true)
+
+        // The read must have failed
+        assertTrue("Sync with failing read and empty queue must report failure: $syncResult", syncResult is Result.Error)
+
+        // Preferences must retain the OLD timestamp, not the new clock time!
+        assertEquals("Failing read and empty queue must leave the old timestamp intact",
+            oldTimestamp, prefs.lastSyncTimestamp)
     }
 
     @Test
@@ -1223,6 +1334,11 @@ class TransactionRepositorySyncTest {
         mock.customBatchGetResponse = """{
             "valueRanges": [
                 {
+                    "range": "'Nov26'!L3:L3",
+                    "majorDimension": "ROWS",
+                    "values": [["Note"]]
+                },
+                {
                     "range": "'Nov26'!A4:L",
                     "majorDimension": "ROWS",
                     "values": [
@@ -1876,6 +1992,7 @@ class TransactionRepositorySyncTest {
         mock.customGetHandler = { url ->
             val decoded = java.net.URLDecoder.decode(url, "UTF-8")
             when {
+                url.contains("values:batchGet") -> null
                 decoded.contains("Nov26") && (decoded.contains("!A4:A") || decoded.contains("A4:A")) ->
                     """{"range":"'Nov26'!A4:A","majorDimension":"ROWS","values":[["46338"],["46338"]]}"""
                 decoded.contains("Nov26") && (decoded.contains("!V4:V") || decoded.contains("V4:V")) ->
@@ -2234,6 +2351,87 @@ class TransactionRepositorySyncTest {
         val updateBody = mock.recordedBodies.find { it.contains("Coffee Updated") }
         assertNotNull("Request body must contain updated merchant", updateBody)
         assertTrue(updateBody!!.contains("Legacy Note Updated"))
+    }
+
+    @Test
+    fun testMovedRowSearchAfterReplayReadErrorPropagatesAndItemRetries() = runBlocking {
+        val tDao = FakeTransactionDao()
+        val qDao = FakeSyncQueueDao()
+        val prefs = FakePreferencesRepository("sheet_1")
+        val mock = CountingSheetsMock()
+
+        val txnId = "txn_retry_error_123"
+        val timestamp = 1794387699000L
+
+        val txn = Transaction(
+            id = txnId,
+            timestamp = timestamp,
+            dateSerial = 46338,
+            timeSerial = 0.598,
+            account = "SBI",
+            merchant = "Coffee",
+            note = "",
+            tripTag = "",
+            category = "Other",
+            totalAmount = 100.0,
+            companions = "Personal",
+            myShare = 100.0,
+            owedToMe = 0.0,
+            status = TransactionStatus.PERSONAL,
+            sourcePackage = "manual",
+            reviewState = ReviewState.CONFIRMED,
+            syncState = SyncState.PENDING,
+            sheetRowIndex = null,
+            isPossibleDuplicate = false
+        )
+        tDao.insert(TransactionEntity.fromDomain(txn))
+
+        // Saved plan already present on queue item (edits and appends are empty so replay succeeds with already written)
+        val queueItem = SyncQueueEntity(
+            id = 999L,
+            transactionId = txnId,
+            operationType = SyncQueueEntity.OP_INSERT,
+            payloadJson = txnId,
+            planJson = """{"edits":[],"appends":[],"settled":[],"workbookId":null}"""
+        )
+        qDao.insert(queueItem)
+
+        // Make findDebitRow throw an IOException when reading UUID column
+        mock.customGetHandler = { url ->
+            if (url.contains("/values/") && (url.contains("AD") || url.contains("AC"))) {
+                throw java.io.IOException("Simulated network failure reading UUID column")
+            }
+            null
+        }
+
+        val sheets = mock.createClient()
+        val repo = TransactionRepositoryImpl(
+            transactionDao = tDao,
+            syncQueueDao = qDao,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            accountingSyncExecutor = com.financeautomation.testutil.createTestAccountingSyncExecutor(
+                sheetsClient = sheets,
+                syncQueueDao = qDao,
+                transactionDao = tDao
+            ),
+            clock = { timestamp },
+            ioDispatcher = Dispatchers.IO
+        )
+
+        val syncRes = repo.syncPendingTransactions()
+
+        // Sync must NOT have delivered the item
+        val syncedCount = (syncRes as? Result.Success)?.data ?: 0
+        assertEquals("No items should be marked delivered when read errors", 0, syncedCount)
+
+        // Queue item must STAY in syncQueueDao for retry!
+        val itemStillInQueue = qDao.getById(999L)
+        assertNotNull("Queue item must remain in syncQueueDao for retry", itemStillInQueue)
+
+        // Transaction syncState must NOT be SYNCED
+        val txnInDb = tDao.getById(txnId)
+        assertEquals("Transaction must remain PENDING", SyncState.PENDING.name, txnInDb?.syncState)
     }
 
     // The old "realign local id by row number" behaviour was removed (audit S-5); see ReconcileSafetyTest.

@@ -70,6 +70,7 @@ class PreferencesRepositoryImpl(
     private val memDeveloperMode = MutableStateFlow(false)
     private val memThemeMode = MutableStateFlow(ThemeMode.SYSTEM)
     private val memWorkbookReplacedNoticePending = MutableStateFlow(false)
+    private val memLastSyncTimestamp = MutableStateFlow<Long?>(null)
     private val memGenericPrefs = ConcurrentHashMap<String, String>()
 
     var configSyncCoordinator: ConfigSyncCoordinator?
@@ -423,6 +424,29 @@ class PreferencesRepositoryImpl(
         dao.getPreference(key)
     }
 
+    override fun getLastSyncTimestamp(): Flow<Long?> = flow {
+        val dao = resolveDao()
+        if (dao == null) {
+            emitAll(memLastSyncTimestamp.asStateFlow())
+        } else {
+            emitAll(dao.getPreferenceFlow(KEY_LAST_SYNC_TIMESTAMP).map { it?.toLongOrNull() })
+        }
+    }.flowOn(ioDispatcher)
+
+    override suspend fun getLastSyncTimestampSync(): Long? = withContext(ioDispatcher) {
+        val dao = resolveDao() ?: return@withContext memLastSyncTimestamp.value
+        dao.getPreference(KEY_LAST_SYNC_TIMESTAMP)?.toLongOrNull()
+    }
+
+    override suspend fun setLastSyncTimestamp(timestamp: Long): Unit = withContext(ioDispatcher) {
+        val dao = resolveDao()
+        if (dao != null) {
+            dao.setPreference(PreferenceEntity(KEY_LAST_SYNC_TIMESTAMP, timestamp.toString(), updatedAt = System.currentTimeMillis(), dirty = 0))
+        } else {
+            memLastSyncTimestamp.value = timestamp
+        }
+    }
+
     override fun getWorkbookReplacedNoticePending(): Flow<Boolean> = flow {
         val dao = resolveDao()
         if (dao == null) {
@@ -510,6 +534,7 @@ class PreferencesRepositoryImpl(
         const val KEY_DEVICE_ID: String = "device_id"
         const val KEY_DEVELOPER_MODE: String = "key_developer_mode"
         const val KEY_THEME_MODE: String = "key_theme_mode"
+        const val KEY_LAST_SYNC_TIMESTAMP: String = PreferencesRepository.KEY_LAST_SYNC_TIMESTAMP
         const val DEFAULT_SETTLE_DELAY_SECONDS: Int = 120
         const val MIN_SETTLE_DELAY_SECONDS: Int = 30
         const val MAX_SETTLE_DELAY_SECONDS: Int = 300

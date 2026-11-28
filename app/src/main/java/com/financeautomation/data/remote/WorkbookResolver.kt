@@ -89,7 +89,10 @@ open class WorkbookResolver(
             onArchiveOutcome = { archiveOutcome = it }
         )
         when (res) {
-            is Result.Success -> Result.Success(WorkbookRepairResult(res.data, archiveOutcome))
+            is Result.Success -> when (val formatted = googleSheetsClient.applyMonthTabRowFormats(res.data)) {
+                is Result.Error -> Result.Error(formatted.exception)
+                else -> Result.Success(WorkbookRepairResult(res.data, archiveOutcome))
+            }
             is Result.Error -> Result.Error(res.exception)
             is Result.Loading -> Result.Loading
         }
@@ -113,6 +116,7 @@ open class WorkbookResolver(
     }
 
     private val lastFormulaUpgradeAttempt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val pulledConfigSpreadsheetIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Gives an existing workbook the current Dashboard formulas, once. A failure never fails the resolve; it is
@@ -121,6 +125,19 @@ open class WorkbookResolver(
     private suspend fun upgradeDashboardFormulas(spreadsheetId: String) {
         val useCase = regenerateDashboardUseCase ?: return
         if (preferencesRepository.getPreference(PreferencesRepository.keyConfigPullPending(spreadsheetId)) != null) return
+
+        // Require successful pull before upgrade on every path; failed pull retries later and writes nothing.
+        val syncConfig = syncConfigUseCase
+        if (syncConfig != null && !pulledConfigSpreadsheetIds.contains(spreadsheetId)) {
+            val pullRes = syncConfig.pull(spreadsheetId)
+            if (pullRes is Result.Success) {
+                pulledConfigSpreadsheetIds.add(spreadsheetId)
+            } else {
+                Diagnostics.record("WorkbookResolver", "config_pull_before_upgrade_failed: ${(pullRes as? Result.Error)?.exception?.javaClass?.simpleName}")
+                return
+            }
+        }
+
         val now = clock.millis()
         val last = lastFormulaUpgradeAttempt[spreadsheetId]
         if (last != null && now - last < FORMULA_UPGRADE_RETRY_MS) return
@@ -284,6 +301,7 @@ open class WorkbookResolver(
                                 if (e is CancellationException) throw e
                             }
                             preferencesRepository.setPreference(PreferencesRepository.keyLastWorkbookVerifiedDate(year), today, isDirty = false)
+                            pulledConfigSpreadsheetIds.add(candidateId)
                             regenerateDashboardUseCase?.invoke(candidateId)
                             return@withContext Result.Success(candidateId)
                         }

@@ -404,6 +404,73 @@ class WorkbookBackupArchiveTest {
         assertTrue("URL must remove old parent", recordedUrl.contains("removeParents=old_parent_id"))
     }
 
+    /** Runs Repair on a workbook with one month tab; returns the result and the formatting only writes it sent. */
+    private suspend fun repairRecordingFormatWrites(formatStatus: Int): Pair<Result<WorkbookRepairResult>, List<String>> {
+        val formatWrites = mutableListOf<String>()
+        val drive = GoogleDriveClient(
+            OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+                val r = chain.request()
+                when {
+                    r.method == "GET" && r.url.encodedPath.endsWith("/files/candidate_id") ->
+                        response(r, 200, """{"id":"candidate_id","trashed":false}""")
+                    r.method == "POST" && r.url.encodedPath.contains("/files/candidate_id/copy") ->
+                        response(r, 200, """{"id":"new_backup","name":"Finance$testYear (backup)"}""")
+                    else -> response(r, 200, "{}")
+                }
+            }).build(), tokens
+        )
+        val sheets = GoogleSheetsClient(
+            OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+                val r = chain.request()
+                when {
+                    r.method == "GET" && r.url.encodedPath.contains("values:batchGet") ->
+                        response(r, 200, """{"valueRanges":[{"range":"'Nov26'!A4:A5","values":[["2026-11-01"]]}]}""")
+                    r.method == "GET" && r.url.encodedPath.contains("values") && r.url.encodedPath.contains("N3") ->
+                        response(r, 200, """{"values":[["Note","","Date"]]}""")
+                    r.method == "GET" && r.url.encodedPath.contains("values") ->
+                        response(r, 200, """{"values":[["Header"],["DataRow"]]}""")
+                    r.method == "GET" ->
+                        response(r, 200, """{"spreadsheetId":"candidate_id","sheets":[{"properties":{"sheetId":0,"title":"Dashboard","gridProperties":{"rowCount":1000,"columnCount":35}}},{"properties":{"sheetId":2,"title":"Nov26","gridProperties":{"rowCount":1000,"columnCount":35}}}]}""")
+                    else -> {
+                        val buffer = okio.Buffer()
+                        r.body?.writeTo(buffer)
+                        val body = buffer.readUtf8()
+                        val formatsOnly = body.contains("dd/mm/yyyy") && !body.contains("userEnteredValue") &&
+                            !body.contains("updateSheetProperties")
+                        if (formatsOnly) formatWrites.add(body)
+                        response(
+                            r, if (formatsOnly) formatStatus else 200,
+                            """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":1}"""
+                        )
+                    }
+                }
+            }).build(), tokens
+        )
+        yearIds[testYear] = "candidate_id"
+        val resolver = WorkbookResolver(
+            googleDriveClient = drive,
+            googleSheetsClient = sheets,
+            preferencesRepository = prefs,
+            clock = fixedClock
+        )
+        return resolver.repairWorkbook(year = testYear) to formatWrites
+    }
+
+    @Test
+    fun repairFormatsTheRowsOfExistingMonthTabs() = runBlocking {
+        val (result, formatWrites) = repairRecordingFormatWrites(formatStatus = 200)
+
+        assertTrue("repair succeeds: $result", result is Result.Success)
+        assertEquals(1, formatWrites.size)
+    }
+
+    @Test
+    fun repairReportsFailureWhenTheRowFormatsCannotBeWritten() = runBlocking {
+        val (result, _) = repairRecordingFormatWrites(formatStatus = 500)
+
+        assertTrue(result is Result.Error)
+    }
+
     @Test
     fun repairSkipsBackupsAlreadyInArchive() = runBlocking {
         val requests = mutableListOf<String>()

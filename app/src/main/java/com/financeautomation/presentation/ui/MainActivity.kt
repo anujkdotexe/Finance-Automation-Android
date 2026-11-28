@@ -82,7 +82,8 @@ class MainActivity : FragmentActivity() {
             inflowRepository = app.appContainer.inflowRepository,
             ioDispatcher = app.appContainer.ioDispatcher,
             budgetRepository = app.appContainer.budgetRepository,
-            categoryRepository = app.appContainer.categoryRepository
+            categoryRepository = app.appContainer.categoryRepository,
+            preferencesRepository = app.appContainer.preferencesRepository
         )
     }
 

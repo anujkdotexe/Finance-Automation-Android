@@ -90,6 +90,7 @@ class SubscriptionsAndTripsProductionSyncTest {
         override suspend fun countPendingOperations(opType: String): Int =
             queue.values.count { it.operationType == opType && it.status == SyncQueueEntity.STATUS_PENDING }
         override suspend fun updatePlanJson(id: Long, planJson: String?) {}
+        override suspend fun updatePayloadJson(id: Long, payloadJson: String) {}
         override suspend fun updateTransactionId(oldTransactionId: String, newTransactionId: String) {}
         override suspend fun updatePayloadJsonId(oldId: String, newId: String) {}
         override suspend fun updatePlanJsonId(oldId: String, newId: String) {}
@@ -207,7 +208,13 @@ class SubscriptionsAndTripsProductionSyncTest {
 
         override suspend fun ensureSubscriptionsTabExists(spreadsheetId: String, accounts: List<String>, year: Int?): Result<Boolean> = Result.Success(true)
         override suspend fun readSubscriptionsTab(spreadsheetId: String): Result<List<SheetSubscriptionRow>> = Result.Success(remoteSubscriptionRows)
-        override suspend fun writeSubscriptionsTab(spreadsheetId: String, subscriptions: List<Subscription>, accounts: List<String>, year: Int?): Result<Unit> {
+        override suspend fun writeSubscriptionsTab(
+            spreadsheetId: String,
+            subscriptions: List<Subscription>,
+            accounts: List<String>,
+            year: Int?,
+            nextDueEpochDays: Map<String, Long?>
+        ): Result<Unit> {
             lastWrittenSubscriptions = subscriptions
             return Result.Success(Unit)
         }

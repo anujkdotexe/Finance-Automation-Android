@@ -75,6 +75,9 @@ interface SyncQueueDao {
     @Query("UPDATE sync_queue SET planJson = :planJson WHERE id = :id")
     suspend fun updatePlanJson(id: Long, planJson: String?)
 
+    @Query("UPDATE sync_queue SET payloadJson = :payloadJson WHERE id = :id")
+    suspend fun updatePayloadJson(id: Long, payloadJson: String)
+
     @Query("UPDATE sync_queue SET transactionId = :newTransactionId WHERE transactionId = :oldTransactionId")
     suspend fun updateTransactionId(oldTransactionId: String, newTransactionId: String)
 

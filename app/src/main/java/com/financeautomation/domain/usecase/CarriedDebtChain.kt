@@ -46,11 +46,11 @@ object CarriedDebtChain {
         if (original.dateSerial == null || original.timeSerial == null || original.party.isBlank()) {
             return CarriedResolution.Unknown
         }
-        val description = CarriedCopies.stripPrefixes(original.text)
+        val description = CarriedCopies.stripPrefixes(original.text.removePrefix("[Void] ").trim())
         if (description.isBlank()) return CarriedResolution.Unknown
 
         fun sameEntry(row: ChainRow): Boolean =
-            CarriedCopies.stripPrefixes(row.text).equals(description, ignoreCase = true) &&
+            CarriedCopies.stripPrefixes(row.text.removePrefix("[Void] ").trim()).equals(description, ignoreCase = true) &&
                 row.dateSerial == original.dateSerial && row.timeSerial != null &&
                 abs(row.timeSerial - original.timeSerial) < AccountingUtils.LEGACY_TIME_SERIAL_TOLERANCE
 
@@ -66,11 +66,14 @@ object CarriedDebtChain {
             if (twin) return CarriedResolution.Unknown
             val prefix = "[Carried from ${node.tab}] "
             val next = rows.filter {
-                !it.tab.equals(node.tab, ignoreCase = true) && it.text.trim().startsWith(prefix, ignoreCase = true) &&
+                !it.tab.equals(node.tab, ignoreCase = true) &&
+                    (it.text.trim().startsWith(prefix, ignoreCase = true) ||
+                     it.text.trim().removePrefix("[Void] ").trim().startsWith(prefix, ignoreCase = true)) &&
                     sameEntry(it)
             }.singleOrNull() ?: return CarriedResolution.Unknown
 
-            val untouchedAmount = sameAmount(next.amount, expectedAmount)
+            val untouchedAmount = sameAmount(next.amount, expectedAmount) ||
+                (next.status.equals("Void", ignoreCase = true) && sameAmount(next.amount, 0.0))
             if (!AccountingUtils.eq(next.party, original.party)) {
                 // A shared debt drops the people who have paid; any other difference is not the same debt for sure
                 return if (untouchedAmount) CarriedResolution.Unknown else CarriedResolution.Touched
@@ -81,7 +84,19 @@ object CarriedDebtChain {
                 next.status.equals("Carried Fwd", ignoreCase = true) -> node = next
                 next.status.equals("Pending", ignoreCase = true) && next.repaidDateSerial == null ->
                     return CarriedResolution.Untouched(copies)
-                next.status.equals("Void", ignoreCase = true) -> return CarriedResolution.Unknown
+                next.status.equals("Void", ignoreCase = true) -> {
+                    val hasNextHop = rows.any {
+                        !it.tab.equals(next.tab, ignoreCase = true) &&
+                            (it.text.trim().startsWith("[Carried from ${next.tab}] ", ignoreCase = true) ||
+                             it.text.trim().removePrefix("[Void] ").trim().startsWith("[Carried from ${next.tab}] ", ignoreCase = true)) &&
+                            sameEntry(it)
+                    }
+                    if (hasNextHop) {
+                        node = next
+                    } else {
+                        return CarriedResolution.Untouched(copies)
+                    }
+                }
                 else -> return CarriedResolution.Touched
             }
         }

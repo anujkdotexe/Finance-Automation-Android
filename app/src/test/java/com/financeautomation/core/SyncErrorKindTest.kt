@@ -27,6 +27,14 @@ class SyncErrorKindTest {
             "A carried debt does not match its old row. In the sheet, correct the copy or mark the old row Carried Fwd, then retry.",
             SyncErrorKind.CARRY_CONFLICT.plainMessage()
         )
+        assertEquals(
+            "An earlier related entry failed partway through. Discard or retry that earlier entry first.",
+            SyncErrorKind.WAITING_ON_FAILED.plainMessage()
+        )
+        assertEquals(
+            "Cannot void a carried copy. Void the original entry in its source month instead.",
+            SyncErrorKind.CARRIED_COPY.plainMessage()
+        )
         assertEquals("Something went wrong. Tap Details.", SyncErrorKind.UNKNOWN.plainMessage())
     }
 

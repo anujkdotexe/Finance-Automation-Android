@@ -110,6 +110,21 @@ class FinanceApplication : Application() {
             }
         }
 
+        // 2a. A new build reads the sheet once on its first start instead of waiting for the next periodic sync
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                com.financeautomation.domain.usecase.FirstOpenAfterUpdate(
+                    appContainer.preferencesRepository,
+                    BuildConfig.VERSION_CODE
+                ) {
+                    com.financeautomation.service.worker.SyncTransactionsWorker.enqueueExpedited(applicationContext)
+                }.run()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Diagnostics.record("FinanceApplication", "${e.javaClass.simpleName}: first open after update")
+            }
+        }
+
         // 2b. Rebuild people ranking from ledger snapshot in background (Phase 5.7)
         CoroutineScope(Dispatchers.IO).launch {
             try {

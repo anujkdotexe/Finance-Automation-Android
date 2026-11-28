@@ -80,6 +80,9 @@ object AccountingRequestJsonAdapter {
             put("id", JsonPrimitive(req.id))
             put("deleteSheetRow", JsonPrimitive(req.deleteSheetRow))
             req.linkedPayableId?.let { put("linkedPayableId", JsonPrimitive(it)) }
+            if (req.hasRestorePendingField) {
+                put("restorePending", JsonPrimitive(req.restorePending))
+            }
             req.prior?.let { prior ->
                 put("prior", buildJsonObject {
                     put("totalAmount", JsonPrimitive(prior.totalAmount))
@@ -121,17 +124,23 @@ object AccountingRequestJsonAdapter {
         if (trimmed.startsWith("{")) {
             val obj = json.parseToJsonElement(trimmed).jsonObject
             val linkedPayId = obj["linkedPayableId"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.content
+            val hasRestorePending = obj.containsKey("restorePending")
+            val restorePending = obj["restorePending"]?.jsonPrimitive?.booleanOrNull ?: false
             return VoidExpenseRequest(
                 id = obj["id"]?.jsonPrimitive?.content.orEmpty(),
                 deleteSheetRow = obj["deleteSheetRow"]?.jsonPrimitive?.booleanOrNull ?: false,
                 linkedPayableId = linkedPayId,
-                prior = (obj["prior"] as? kotlinx.serialization.json.JsonObject)?.let { voidPriorStateFromJson(it) }
+                prior = (obj["prior"] as? kotlinx.serialization.json.JsonObject)?.let { voidPriorStateFromJson(it) },
+                restorePending = restorePending,
+                hasRestorePendingField = hasRestorePending
             )
         }
         return VoidExpenseRequest(
             id = trimmed,
             deleteSheetRow = false,
-            linkedPayableId = null
+            linkedPayableId = null,
+            restorePending = false,
+            hasRestorePendingField = false
         )
     }
 

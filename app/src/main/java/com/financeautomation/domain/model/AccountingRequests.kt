@@ -18,7 +18,9 @@ data class VoidExpenseRequest(
     val id: String,
     val deleteSheetRow: Boolean = false,
     val linkedPayableId: String? = null,
-    val prior: VoidPriorState? = null
+    val prior: VoidPriorState? = null,
+    val restorePending: Boolean = false,
+    val hasRestorePendingField: Boolean = true
 )
 
 /**
