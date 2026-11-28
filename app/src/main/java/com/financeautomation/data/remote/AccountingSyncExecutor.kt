@@ -222,19 +222,25 @@ open class AccountingSyncExecutor(
             val trimmed = ref.trim()
             if (trimmed.isEmpty()) continue
             if (debitUuid.isNotEmpty() && trimmed.equals(debitUuid, ignoreCase = true)) return true
-            val lower = trimmed.lowercase()
-            if (lower == tabRowRef || lower == quotedTabRowRef) return true
             val match = ROW_REF_REGEX.matchEntire(trimmed)
             if (match != null) {
                 val embeddedUuid = match.groupValues.getOrNull(4)?.trim().orEmpty()
-                if (embeddedUuid.isNotEmpty() && debitUuid.isNotEmpty() && embeddedUuid.equals(debitUuid, ignoreCase = true)) {
-                    return true
+                if (embeddedUuid.isNotEmpty()) {
+                    if (debitUuid.isNotEmpty()) {
+                        if (embeddedUuid.equals(debitUuid, ignoreCase = true)) return true
+                        // When the reference carries an id and the debit has a different non-blank id,
+                        // do not fall through to match by tab and row.
+                        continue
+                    }
                 }
                 val tabName = (match.groupValues.getOrNull(1)?.takeIf { it.isNotBlank() } ?: match.groupValues.getOrNull(2) ?: "").trim()
                 val rowNum = match.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
                 if (debit.tab.equals(tabName, ignoreCase = true) && debit.row == rowNum) {
                     return true
                 }
+            } else {
+                val lower = trimmed.lowercase()
+                if (lower == tabRowRef || lower == quotedTabRowRef) return true
             }
         }
         return false

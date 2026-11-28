@@ -1111,6 +1111,42 @@ class CrossYearCreditSettlementTest {
     }
 
     @Test
+    fun matchesExplicitRef_referenceWithIdDoesNotMatchRowWithDifferentNonBlankId() = runBlocking {
+        val client = object : GoogleSheetsClient(OkHttpClient()) {}
+        val executor = AccountingSyncExecutor(
+            googleSheetsClient = client,
+            googleDriveClient = GoogleDriveClient(OkHttpClient(), null),
+            syncQueueDao = InMemoryQueueDao(),
+            lineageDao = InMemoryLineageDao(),
+            transactionDao = InMemoryTransactionDao()
+        )
+
+        val row4Debit = rowToDebit("Dec26", 4, "txn_existing_uuid")
+
+        // 1. Reference carries matching ID: matches
+        org.junit.Assert.assertTrue(
+            "Reference with matching ID must match",
+            executor.matchesExplicitRef(listOf("'Dec26'!Row4 [txn_existing_uuid]"), row4Debit)
+        )
+
+        // 2. Reference carries different non-blank ID: must NOT fall through to match by tab and row
+        org.junit.Assert.assertFalse(
+            "Reference with conflicting ID must NEVER match row with different ID",
+            executor.matchesExplicitRef(listOf("'Dec26'!Row4 [txn_other_uuid]"), row4Debit)
+        )
+        org.junit.Assert.assertFalse(
+            "Unquoted reference with conflicting ID must NEVER match row with different ID",
+            executor.matchesExplicitRef(listOf("Dec26!Row4(txn_other_uuid)"), row4Debit)
+        )
+
+        // 3. Reference without ID: matches by tab and row
+        org.junit.Assert.assertTrue(
+            "Reference without ID matches by tab and row",
+            executor.matchesExplicitRef(listOf("'Dec26'!Row4"), row4Debit)
+        )
+    }
+
+    @Test
     fun midYearCreditWithoutCarriedDebtMakesNoNextYearLookup() = runBlocking {
         var nextWorkbookLookupCount = 0
         var nextSnapshotReadCount = 0
