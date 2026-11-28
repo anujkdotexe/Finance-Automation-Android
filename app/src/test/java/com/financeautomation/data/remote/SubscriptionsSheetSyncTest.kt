@@ -218,7 +218,7 @@ class SubscriptionsSheetSyncTest {
             active = true
         )
         val row = SheetProvisioner.buildSubscriptionRowValues(sub, row1BasedIndex = 4, year = 2026)
-        assertEquals(15, row.size)
+        assertEquals(16, row.size)
         assertEquals("Spotify", row[0])
         assertEquals(119.0, row[1])
         assertEquals("Monthly", row[2])
@@ -443,7 +443,8 @@ class SubscriptionsSheetSyncTest {
             spreadsheetId: String,
             subscriptions: List<Subscription>,
             accounts: List<String>,
-            year: Int?
+            year: Int?,
+            nextDueEpochDays: Map<String, Long?>
         ): Result<Unit> {
             lastWrittenSubscriptions = subscriptions
             return Result.Success(Unit)

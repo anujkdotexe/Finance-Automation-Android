@@ -1514,77 +1514,54 @@ class TransactionRepositoryImpl(
     suspend fun recordBaseDebit(uuid: String, owed: Double, status: String) {
         baseDebitOwed[uuid] = owed
         baseDebitStatus[uuid] = status
-        preferencesRepository?.setPreference("base_debit_owed_$uuid", owed.toString(), isDirty = false)
-        preferencesRepository?.setPreference("base_debit_status_$uuid", status, isDirty = false)
     }
 
     suspend fun getBaseDebit(uuid: String, fallbackOwed: Double, fallbackStatus: String): Pair<Double, String> {
         val cachedOwed = baseDebitOwed[uuid]
         val cachedStatus = baseDebitStatus[uuid]
-        if (cachedOwed != null && cachedStatus != null) return Pair(cachedOwed, cachedStatus)
-        val prefOwed = preferencesRepository?.getPreference("base_debit_owed_$uuid")?.toDoubleOrNull()
-        val prefStatus = preferencesRepository?.getPreference("base_debit_status_$uuid")
-        val owed: Double = prefOwed ?: cachedOwed ?: fallbackOwed
-        val status: String = prefStatus ?: cachedStatus ?: fallbackStatus
-        baseDebitOwed[uuid] = owed
-        baseDebitStatus[uuid] = status
-        return Pair(owed, status)
+        return Pair(cachedOwed ?: fallbackOwed, cachedStatus ?: fallbackStatus)
     }
 
     suspend fun recordBasePayable(uuid: String, amount: Double, status: String) {
         basePayableAmount[uuid] = amount
         basePayableStatus[uuid] = status
-        preferencesRepository?.setPreference("base_pay_amt_$uuid", amount.toString(), isDirty = false)
-        preferencesRepository?.setPreference("base_pay_status_$uuid", status, isDirty = false)
     }
 
     suspend fun getBasePayable(uuid: String, fallbackAmount: Double, fallbackStatus: String): Pair<Double, String> {
         val cachedAmt = basePayableAmount[uuid]
         val cachedStatus = basePayableStatus[uuid]
-        if (cachedAmt != null && cachedStatus != null) return Pair(cachedAmt, cachedStatus)
-        val prefAmt = preferencesRepository?.getPreference("base_pay_amt_$uuid")?.toDoubleOrNull()
-        val prefStatus = preferencesRepository?.getPreference("base_pay_status_$uuid")
-        val amount: Double = prefAmt ?: cachedAmt ?: fallbackAmount
-        val status: String = prefStatus ?: cachedStatus ?: fallbackStatus
-        basePayableAmount[uuid] = amount
-        basePayableStatus[uuid] = status
-        return Pair(amount, status)
+        return Pair(cachedAmt ?: fallbackAmount, cachedStatus ?: fallbackStatus)
     }
 
-    suspend fun recalculateNettingPreviews() = withContext(ioDispatcher) {
+    suspend fun resetNettingPreviewsToBase() = withContext(ioDispatcher) {
         val tDao = resolveTransactionDao()
         val pDao = resolvePayableDao() ?: return@withContext
-        val qDao = resolveSyncQueueDao()
-
-        // 1. Ensure all open debits currently in tDao have their base values tracked
-        val currentOpenDebits = runCatching { tDao.getOpenDebits() }.getOrDefault(emptyList())
-        for (debit in currentOpenDebits) {
-            if (!baseDebitOwed.containsKey(debit.id)) {
-                recordBaseDebit(debit.id, debit.owedToMe, debit.status)
-            }
-        }
-        val currentPayables = runCatching { pDao.getAll() }.getOrDefault(emptyList())
-        for (payable in currentPayables) {
-            if (!basePayableAmount.containsKey(payable.uuid)) {
-                recordBasePayable(payable.uuid, payable.amountIOwe, payable.repaymentStatus)
-            }
-        }
-
-        // Reset known debits and payables to their base values
-        for (uuid in baseDebitOwed.keys) {
+        for ((uuid, baseOwed) in baseDebitOwed) {
             val local = tDao.getById(uuid) ?: continue
-            val (baseOwed, baseStatus) = getBaseDebit(uuid, local.owedToMe, local.status)
+            val baseStatus = baseDebitStatus[uuid] ?: local.status
             if (local.owedToMe != baseOwed || local.status != baseStatus) {
                 tDao.update(local.copy(owedToMe = baseOwed, status = baseStatus))
             }
         }
-        for (uuid in basePayableAmount.keys) {
+        for ((uuid, baseAmt) in basePayableAmount) {
             val local = pDao.getByUuid(uuid) ?: continue
-            val (baseAmt, baseStatus) = getBasePayable(uuid, local.amountIOwe, local.repaymentStatus)
+            val baseStatus = basePayableStatus[uuid] ?: local.repaymentStatus
             if (local.amountIOwe != baseAmt || local.repaymentStatus != baseStatus) {
                 pDao.upsert(local.copy(amountIOwe = baseAmt, repaymentStatus = baseStatus))
             }
         }
+        baseDebitOwed.clear()
+        baseDebitStatus.clear()
+        basePayableAmount.clear()
+        basePayableStatus.clear()
+    }
+
+    suspend fun recalculateNettingPreviews() = withContext(ioDispatcher) {
+        resetNettingPreviewsToBase()
+
+        val tDao = resolveTransactionDao()
+        val pDao = resolvePayableDao() ?: return@withContext
+        val qDao = resolveSyncQueueDao()
 
         // 2. Query all waiting OP_LOG_PAYABLE queue items in FIFO queue order
         val allQueued = qDao.getAllQueueFlow().first()
@@ -1613,14 +1590,14 @@ class TransactionRepositoryImpl(
                 continue
             }
 
+            if (payableEntity != null && !basePayableAmount.containsKey(payableEntity.uuid)) {
+                recordBasePayable(payableEntity.uuid, payableEntity.amountIOwe, payableEntity.repaymentStatus)
+            }
+
             // Offset only debts that delivery can really net (same workbook as the entry). Never touch a previous year or Carried Fwd row.
             val entryYear = DateSerialUtils.fromDateSerial(DateSerialUtils.toDateSerial(req.timestamp)).year
-            val allLocalDebits = mutableListOf<TransactionEntity>()
-            for (dId in baseDebitOwed.keys) {
-                val t = tDao.getById(dId)
-                if (t != null) allLocalDebits.add(t)
-            }
-            val candidateDebits = allLocalDebits
+            val openDebits = runCatching { tDao.getOpenDebits() }.getOrDefault(emptyList())
+            val candidateDebits = openDebits
                 .filter { txn ->
                     val txnYear = DateSerialUtils.fromDateSerial(txn.dateSerial ?: DateSerialUtils.toDateSerial(txn.timestamp)).year
                     txnYear == entryYear &&
@@ -1636,6 +1613,9 @@ class TransactionRepositoryImpl(
                 if (remaining <= 0.001) break
                 val available = debit.owedToMe
                 if (available <= 0.001) continue
+                if (!baseDebitOwed.containsKey(debit.id)) {
+                    recordBaseDebit(debit.id, debit.owedToMe, debit.status)
+                }
                 val offset = minOf(remaining, available)
                 val newOwed = AccountingUtils.round2(available - offset)
                 val newStatus = if (newOwed <= 0.001) "Settled" else "Pending"
@@ -3339,6 +3319,8 @@ class TransactionRepositoryImpl(
             val spreadsheetId = targetSpreadsheetId ?: reconcileSpreadsheetId()
                 ?: return@withContext Result.Success(ReconcileOutcome(0))
 
+            resetNettingPreviewsToBase()
+
             try {
                 resolveSubscriptionsSheetSyncCoordinator()?.syncSubscriptionsTab(spreadsheetId)
             } catch (e: Exception) {
@@ -3383,9 +3365,6 @@ class TransactionRepositoryImpl(
                 for (month in snapshot.monthTabs) {
                     for (sheetDebit in month.debits) {
                         val uuid = sheetDebit.uuid
-                        if (!uuid.isNullOrBlank()) {
-                            recordBaseDebit(uuid, sheetDebit.owedToMe, sheetDebit.status.orEmpty())
-                        }
                         // Row number matching is only safe for a sheet row without a uuid. A row that carries a uuid
                         // we do not know belongs to another transaction, even when its row number is cached locally.
                         val localTxn = if (!uuid.isNullOrBlank()) {
@@ -3508,7 +3487,6 @@ class TransactionRepositoryImpl(
 
                     for (sheetPayable in month.payables) {
                         val pUuid = sheetPayable.uuid ?: continue
-                        recordBasePayable(pUuid, sheetPayable.amountIOwe, sheetPayable.repaymentStatus)
                         remotePayables.add(
                             PayableEntity(
                                 uuid = pUuid,

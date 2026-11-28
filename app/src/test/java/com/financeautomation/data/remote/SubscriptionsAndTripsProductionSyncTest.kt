@@ -208,7 +208,13 @@ class SubscriptionsAndTripsProductionSyncTest {
 
         override suspend fun ensureSubscriptionsTabExists(spreadsheetId: String, accounts: List<String>, year: Int?): Result<Boolean> = Result.Success(true)
         override suspend fun readSubscriptionsTab(spreadsheetId: String): Result<List<SheetSubscriptionRow>> = Result.Success(remoteSubscriptionRows)
-        override suspend fun writeSubscriptionsTab(spreadsheetId: String, subscriptions: List<Subscription>, accounts: List<String>, year: Int?): Result<Unit> {
+        override suspend fun writeSubscriptionsTab(
+            spreadsheetId: String,
+            subscriptions: List<Subscription>,
+            accounts: List<String>,
+            year: Int?,
+            nextDueEpochDays: Map<String, Long?>
+        ): Result<Unit> {
             lastWrittenSubscriptions = subscriptions
             return Result.Success(Unit)
         }
