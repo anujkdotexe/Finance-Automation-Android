@@ -229,6 +229,15 @@ open class SyncConfigUseCase(
 
             val deviceId = preferencesRepository.getOrCreateDeviceId()
             val dirty = localGateway.getDirtySnapshot()
+            val alreadyCleaned = preferencesRepository.getPreference("config_local_only_cleaned") == "true"
+            if (dirty.isEmpty && alreadyCleaned) {
+                return@safeCall
+            }
+            if (!alreadyCleaned) {
+                val clearRes = configRepository.clearLocalOnlyRows(spreadsheetId)
+                if (clearRes is Result.Error) throw clearRes.exception
+                preferencesRepository.setPreference("config_local_only_cleaned", "true")
+            }
             if (dirty.isEmpty) {
                 return@safeCall
             }
