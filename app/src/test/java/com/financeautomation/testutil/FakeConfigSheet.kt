@@ -31,6 +31,8 @@ class FakeConfigSheet(initialRows: List<List<String>> = defaultRows()) {
     /** Every values.get range requested, decoded, in order. */
     val readRanges = mutableListOf<String>()
 
+    var failBatchClear: Boolean = false
+
     private val json = Json { ignoreUnknownKeys = true }
 
     private val tokenProvider = object : TokenProvider {
@@ -52,9 +54,18 @@ class FakeConfigSheet(initialRows: List<List<String>> = defaultRows()) {
     fun indexOfKey(type: String, key: String): Int =
         cells.indexOfFirst { it.getOrNull(0).equals(type, ignoreCase = true) && it.getOrNull(1).equals(key, ignoreCase = true) }
 
-    private fun respond(chain: Interceptor.Chain): Response {
+    fun respond(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val url = URLDecoder.decode(request.url.toString(), "UTF-8")
+        if (failBatchClear && request.method == "POST" && url.contains("values:batchClear")) {
+            return Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(500)
+                .message("Internal Server Error")
+                .body("""{"error":{"code":500,"message":"Simulated batchClearValues failure"}}""".toResponseBody("application/json".toMediaType()))
+                .build()
+        }
         val body = when {
             request.method == "GET" && url.contains("/values/") -> valuesGet(url)
             request.method == "GET" -> tabsGet()
