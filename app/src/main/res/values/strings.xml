@@ -424,10 +424,13 @@
     <string name="sub_per_month">/ month</string>
     <string name="sub_active_title">Active subscriptions</string>
     <string name="sub_next_due">Next due %1$s</string>
+    <string name="sub_next_due_overdue">Next due %1$s (Overdue)</string>
+    <string name="sub_overdue_label">Overdue</string>
     <string name="sub_paused_label">Paused</string>
     <string name="sub_no_due_date">No due date</string>
     <string name="sub_total_excludes_varies">%1$d without a fixed amount, not in this total</string>
     <string name="sub_next_due_formatted">Next due %1$s, %2$s</string>
+    <string name="sub_next_due_overdue_formatted">Next due %1$s, %2$s (Overdue)</string>
     <string name="sub_paused_title">Paused subscriptions</string>
     <string name="sub_empty_title">No active subscriptions</string>
     <string name="sub_empty_subtitle">Tap Add to track a recurring payment</string>

@@ -167,9 +167,13 @@ fun SubscriptionsScreen(
                         }
                         if (state.activeSubscriptions.isNotEmpty()) {
                             val nextDue = state.nextDueSubscription
-                            val nextDueDay = nextDue?.let { state.nextDueByDay[it.id] }
+                            val nextDueDay = state.nextDueEpochDay ?: nextDue?.let { state.nextDueByDay[it.id] }
                             val nextDueText = if (nextDue != null && nextDueDay != null) {
-                                stringResource(R.string.sub_next_due_formatted, nextDue.name, formatDueDay(nextDueDay))
+                                if (state.nextDueOverdue) {
+                                    stringResource(R.string.sub_next_due_overdue_formatted, nextDue.name, formatDueDay(nextDueDay))
+                                } else {
+                                    stringResource(R.string.sub_next_due_formatted, nextDue.name, formatDueDay(nextDueDay))
+                                }
                             } else null
                             Column(
                                 modifier = Modifier.weight(1f),

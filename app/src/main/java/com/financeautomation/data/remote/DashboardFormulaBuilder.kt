@@ -239,17 +239,21 @@ object DashboardFormulaBuilder {
 
     /**
      * Builds the formula for Next Due Subscription on the Dashboard.
-     * Uses the due date column and filters for active renewals where due date >= TODAY(),
-     * returning "Name (dd mmm)" or "None upcoming".
+     * If an active subscription is overdue (due date < TODAY() and unpaid), shows the oldest overdue
+     * one clearly marked overdue. Otherwise, shows the soonest upcoming one (due date >= TODAY()).
+     * Paused and deleted subscriptions never show. Falls back to "None upcoming".
      */
     fun buildNextDueSubscriptionFormula(): String {
         val tab = SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME
         val nameCol = SheetSchemaConstants.COL_LETTER_SUB_NAME
         val dateCol = SheetSchemaConstants.COL_LETTER_SUB_DUE_DATE
         val activeCol = SheetSchemaConstants.COL_LETTER_SUB_ACTIVE
-        val filterExpr = "FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${dateCol}4:$dateCol}, '$tab'!${activeCol}4:$activeCol=TRUE, '$tab'!${dateCol}4:$dateCol>=TODAY())"
-        val sortExpr = "SORT($filterExpr, 2, TRUE)"
-        return """=IFERROR(INDEX($sortExpr, 1, 1) & " (" & TEXT(INDEX($sortExpr, 1, 2), "dd mmm") & ")", "None upcoming")"""
+        val lastPaidCol = SheetSchemaConstants.COL_LETTER_SUB_LAST_PAID_DATE
+        val overdueFilter = "FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${dateCol}4:$dateCol}, '$tab'!${activeCol}4:$activeCol=TRUE, '$tab'!${dateCol}4:$dateCol<TODAY(), ('$tab'!${lastPaidCol}4:$lastPaidCol<'$tab'!${dateCol}4:$dateCol) + ISBLANK('$tab'!${lastPaidCol}4:$lastPaidCol))"
+        val overdueSort = "SORT($overdueFilter, 2, TRUE)"
+        val upcomingFilter = "FILTER({'$tab'!${nameCol}4:$nameCol, '$tab'!${dateCol}4:$dateCol}, '$tab'!${activeCol}4:$activeCol=TRUE, '$tab'!${dateCol}4:$dateCol>=TODAY())"
+        val upcomingSort = "SORT($upcomingFilter, 2, TRUE)"
+        return """=IFERROR(INDEX($overdueSort, 1, 1) & " (" & TEXT(INDEX($overdueSort, 1, 2), "dd mmm") & " - Overdue)", IFERROR(INDEX($upcomingSort, 1, 1) & " (" & TEXT(INDEX($upcomingSort, 1, 2), "dd mmm") & ")", "None upcoming"))"""
     }
 
     /**
