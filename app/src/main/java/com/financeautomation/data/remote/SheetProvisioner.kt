@@ -2396,18 +2396,19 @@ object SheetProvisioner {
 
     fun buildPaidThisMonthFormula(
         row1BasedIndex: Int,
-        year: Int = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).year
+        year: Int = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).year,
+        category: String = "Subscriptions"
     ): String {
         val yy = (year % 100).toString().padStart(2, '0')
-        return """=IFERROR(SUMIFS(INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!G4:G"), INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!F4:F"), "Subscriptions", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Void]*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Carried*"), 0)"""
+        return """=IFERROR(SUMIFS(INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!G4:G"), INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!F4:F"), "$category", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Void]*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Carried*"), 0)"""
     }
 
-    fun buildPaidThisYearFormula(year: Int, row1BasedIndex: Int): String {
-        return DashboardFormulaBuilder.buildPaidThisYearFormula(year, row1BasedIndex)
+    fun buildPaidThisYearFormula(year: Int, row1BasedIndex: Int, category: String = "Subscriptions"): String {
+        return DashboardFormulaBuilder.buildPaidThisYearFormula(year, row1BasedIndex, category)
     }
 
-    fun buildLastPaidDateFormula(year: Int, row1BasedIndex: Int): String {
-        return DashboardFormulaBuilder.buildLastPaidDateFormula(year, row1BasedIndex)
+    fun buildLastPaidDateFormula(year: Int, row1BasedIndex: Int, category: String = "Subscriptions"): String {
+        return DashboardFormulaBuilder.buildLastPaidDateFormula(year, row1BasedIndex, category)
     }
 
     fun buildSubscriptionRowValues(
@@ -2426,9 +2427,11 @@ object SheetProvisioner {
         val freqText = sub.frequency.name.lowercase().replaceFirstChar { it.uppercase() }
         val activeBool = sub.active
         val perMonthFormula = DashboardFormulaBuilder.buildSubscriptionPerMonthFormula(row1BasedIndex)
-        val paidMonthFormula = buildPaidThisMonthFormula(row1BasedIndex, year)
-        val paidYearFormula = buildPaidThisYearFormula(year, row1BasedIndex)
-        val lastPaidDateFormula = buildLastPaidDateFormula(year, row1BasedIndex)
+        // A payment is saved under the subscription's own category; quotes are doubled inside a formula string
+        val paidCategory = sub.category.trim().ifBlank { "Subscriptions" }.replace("\"", "\"\"")
+        val paidMonthFormula = buildPaidThisMonthFormula(row1BasedIndex, year, paidCategory)
+        val paidYearFormula = buildPaidThisYearFormula(year, row1BasedIndex, paidCategory)
+        val lastPaidDateFormula = buildLastPaidDateFormula(year, row1BasedIndex, paidCategory)
         val closedDateSerial: Any = if (sub.active || sub.closedDateEpochDay == null) {
             ""
         } else {
@@ -2440,7 +2443,7 @@ object SheetProvisioner {
                 ""
             }
         }
-        val paidInTotalFormula = DashboardFormulaBuilder.buildPaidThisYearFormula(year, row1BasedIndex)
+        val paidInTotalFormula = DashboardFormulaBuilder.buildPaidThisYearFormula(year, row1BasedIndex, paidCategory)
         val calculatedNextDueSerial: Any = calculatedNextDueEpochDay?.let {
             try {
                 com.financeautomation.core.utils.DateSerialUtils.toDateSerial(
