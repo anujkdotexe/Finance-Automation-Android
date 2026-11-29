@@ -1636,20 +1636,9 @@ open class GoogleSheetsClient(
                 }
 
                 // Ensure Subscriptions and Trips tabs exist before provisioning Dashboard formulas referencing them
-                try {
-                    ensureSubscriptionsTabExists(spreadsheetId, accounts)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    com.financeautomation.core.utils.Diagnostics.record("SheetsProvision", "Pre-dashboard subscriptions tab error: ${e.javaClass.simpleName}")
-                }
-                try {
-                    ensureTripsTabExists(spreadsheetId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    com.financeautomation.core.utils.Diagnostics.record("SheetsProvision", "Pre-dashboard trips tab error: ${e.javaClass.simpleName}")
-                }
+                tabSetupFailure(ensureSubscriptionsTabExists(spreadsheetId, accounts))
+                    ?.let { return@withContext it }
+                tabSetupFailure(ensureTripsTabExists(spreadsheetId))?.let { return@withContext it }
 
                 val dashInfo = detailedTabs["Dashboard"]
                 val dashCurRows = dashInfo?.rowCount ?: 1000
@@ -1711,29 +1700,9 @@ open class GoogleSheetsClient(
                 }
             }
 
-            // 5. Ensure Subscriptions tab exists
-            try {
-                val subRes = ensureSubscriptionsTabExists(spreadsheetId, accounts)
-                if (subRes is Result.Error) {
-                    com.financeautomation.core.utils.Diagnostics.record("SheetsProvision", "Subscriptions tab skipped: ${subRes.exception.message}")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                com.financeautomation.core.utils.Diagnostics.record("SheetsProvision", "Subscriptions tab error: ${e.javaClass.simpleName}")
-            }
-
-            // 6. Ensure Trips tab exists
-            try {
-                val tripsRes = ensureTripsTabExists(spreadsheetId)
-                if (tripsRes is Result.Error) {
-                    com.financeautomation.core.utils.Diagnostics.record("SheetsProvision", "Trips tab skipped: ${tripsRes.exception.message}")
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                com.financeautomation.core.utils.Diagnostics.record("SheetsProvision", "Trips tab error: ${e.javaClass.simpleName}")
-            }
+            // 5 and 6. Ensure the Subscriptions and Trips tabs exist; a setup that failed is not reported as done
+            tabSetupFailure(ensureSubscriptionsTabExists(spreadsheetId, accounts))?.let { return@withContext it }
+            tabSetupFailure(ensureTripsTabExists(spreadsheetId))?.let { return@withContext it }
 
             // 7. Hide Template tab if it exists (idempotent, never delete user data)
             try {
@@ -1894,9 +1863,8 @@ open class GoogleSheetsClient(
                     currentColumnCount = curCols
                 )
                 val repairRes = executeBatchUpdate(spreadsheetId, repairReqs)
-                if (repairRes is Result.Success) {
-                    verifiedTitleRepairTabs.add(key)
-                }
+                if (repairRes is Result.Error) return@withContext Result.Error(repairRes.exception)
+                verifiedTitleRepairTabs.add(key)
             }
             return@withContext Result.Success(false)
         }
@@ -1923,7 +1891,10 @@ open class GoogleSheetsClient(
 
         val provRequests = SheetProvisioner.buildSubscriptionsRequests(targetSheetId, accounts, year = resolvedYear)
         val provRes = executeBatchUpdate(spreadsheetId, provRequests)
-        if (provRes is Result.Error) return@withContext Result.Error(provRes.exception)
+        if (provRes is Result.Error) {
+            removeHalfBuiltTab(spreadsheetId, targetSheetId)
+            return@withContext Result.Error(provRes.exception)
+        }
 
         verifiedTitleRepairTabs.add(key)
         Result.Success(true)
@@ -2112,6 +2083,26 @@ open class GoogleSheetsClient(
     }
 
     /**
+     * The error that stops a workbook setup: Google refused a request or could not be reached. Anything else is
+     * recorded and the setup goes on, since the tab is made again by its next write.
+     */
+    private fun tabSetupFailure(result: Result<Boolean>): Result.Error? {
+        if (result !is Result.Error) return null
+        if (result.exception is IOException) return result
+        com.financeautomation.core.utils.Diagnostics.record(
+            "SheetsProvision", "Tab setup skipped: ${result.exception.javaClass.simpleName}"
+        )
+        return null
+    }
+
+    private suspend fun removeHalfBuiltTab(spreadsheetId: String, sheetId: Int) {
+        val removed = executeBatchUpdate(spreadsheetId, listOf(mapOf("deleteSheet" to mapOf("sheetId" to sheetId))))
+        if (removed is Result.Error) {
+            com.financeautomation.core.utils.Diagnostics.record("SheetsProvision", "A half built tab could not be removed")
+        }
+    }
+
+    /**
      * Ensures the visible Trips tab exists in [spreadsheetId]; if missing, provisions it.
      */
     open suspend fun ensureTripsTabExists(
@@ -2156,7 +2147,10 @@ open class GoogleSheetsClient(
 
         val provRequests = SheetProvisioner.buildTripsRequests(targetSheetId, year = resolvedYear)
         val provRes = executeBatchUpdate(spreadsheetId, provRequests)
-        if (provRes is Result.Error) return@withContext Result.Error(provRes.exception)
+        if (provRes is Result.Error) {
+            removeHalfBuiltTab(spreadsheetId, targetSheetId)
+            return@withContext Result.Error(provRes.exception)
+        }
 
         verifiedTitleRepairTabs.add(key)
         Result.Success(true)

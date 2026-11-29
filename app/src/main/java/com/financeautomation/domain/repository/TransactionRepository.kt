@@ -215,6 +215,12 @@ interface TransactionRepository {
     suspend fun requeueYearForNewWorkbook(year: Int)
 
     /**
+     * As above. When the replaced workbook [previousWorkbookId] can still be read, each carried copy goes back to the
+     * tab it had there.
+     */
+    suspend fun requeueYearForNewWorkbook(year: Int, previousWorkbookId: String?) = requeueYearForNewWorkbook(year)
+
+    /**
      * Returns the number of entries removed from this device since the last call because they are no longer in the
      * sheet (the count is then reset), and whether a pass held back a bulk removal ("many entries missing").
      */

@@ -127,6 +127,27 @@ class SheetGridLimitsTest {
     }
 
     @Test
+    fun aFailedSubscriptionsSetupIsReportedAndLeavesNoHalfBuiltTab() = runBlocking {
+        server.addTab("Sheet1", rows = 1000, columns = 26)
+        server.refuseBatchContaining = "RECURRING EXPENSES"
+
+        val result = server.client().provisionMasterWorkbook(sheet, listOf("Cash"), listOf("Food"), 2026)
+
+        assertTrue("setup must report the failure: $result", result is Result.Error)
+        assertEquals(null, server.tab(SheetSchemaConstants.SUBSCRIPTIONS_TAB_NAME))
+    }
+
+    @Test
+    fun aFailedTripsSetupIsReportedAndLeavesNoHalfBuiltTab() = runBlocking {
+        server.refuseBatchContaining = "Trip Name"
+
+        val result = server.client().ensureTripsTabExists(sheet, 2026)
+
+        assertTrue("setup must report the failure: $result", result is Result.Error)
+        assertEquals(null, server.tab(SheetSchemaConstants.TRIPS_TAB_NAME))
+    }
+
+    @Test
     fun newWorkbookIsSetUpWithoutARefusedRequest() = runBlocking {
         server.addTab("Sheet1", rows = 1000, columns = 26)
         val client = server.client()

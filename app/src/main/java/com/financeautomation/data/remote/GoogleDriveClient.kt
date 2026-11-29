@@ -295,18 +295,24 @@ open class GoogleDriveClient(
     open suspend fun getModifiedTime(fileId: String): Result<String?> = withContext(Dispatchers.IO) {
         try {
             val url = "$baseUrl/files/$fileId".toHttpUrl().newBuilder()
-                .addQueryParameter("fields", "modifiedTime")
+                .addQueryParameter("fields", "modifiedTime,trashed")
                 .build()
             okHttpClient.newCall(newRequestBuilder(url.toString()).get().build()).execute().use { response ->
                 val bodyString = response.body?.string().orEmpty()
+                if (response.code == 404) {
+                    return@withContext Result.Error(SheetNotFoundException(fileId, "The workbook no longer exists"))
+                }
                 if (!response.isSuccessful) {
                     val apiError = GoogleApiError.parse(GoogleEndpoint.DRIVE_FILES_LIST, response.code, bodyString)
                     return@withContext Result.Error(
                         GoogleDriveApiException(response.code, apiError.formatExceptionMessage("Failed to read modified time"), apiError)
                     )
                 }
-                val value = json.parseToJsonElement(bodyString).jsonObject["modifiedTime"]?.jsonPrimitive?.content
-                Result.Success(value)
+                val file = json.parseToJsonElement(bodyString).jsonObject
+                if (file["trashed"]?.jsonPrimitive?.content == "true") {
+                    return@withContext Result.Error(SheetNotFoundException(fileId, "The workbook is in the bin"))
+                }
+                Result.Success(file["modifiedTime"]?.jsonPrimitive?.content)
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
             throw e

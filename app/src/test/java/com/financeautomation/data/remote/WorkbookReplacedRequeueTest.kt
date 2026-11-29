@@ -155,13 +155,13 @@ class WorkbookReplacedRequeueTest {
         // Assert sync requested
         assertTrue("requestSync must be called on workbook replacement", syncRequested)
 
-        // Assert exactly 2 items queued (txn1 and txn2)
+        // Assert exactly 3 items queued (txn1, txn2 and the voided row that was on the sheet)
         val queued = qDao.queue.values.toList()
-        assertEquals("Expected exactly 2 requeued items", 2, queued.size)
+        assertEquals("Expected exactly 3 requeued items", 3, queued.size)
         val queuedTxnIds = queued.map { it.transactionId }.toSet()
         assertTrue("txn_1 must be in queue", queuedTxnIds.contains("txn_1"))
         assertTrue("txn_2 must be in queue", queuedTxnIds.contains("txn_2"))
-        assertFalse("Void transaction must not be in queue", queuedTxnIds.contains("txn_v"))
+        assertTrue("A voided row that was on the sheet is copied", queuedTxnIds.contains("txn_v"))
         assertFalse("Review transaction must not be in queue", queuedTxnIds.contains("txn_r"))
         assertFalse("Other year transaction must not be in queue", queuedTxnIds.contains("txn_old"))
 

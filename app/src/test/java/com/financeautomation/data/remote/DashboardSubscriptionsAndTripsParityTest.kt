@@ -542,7 +542,7 @@ class DashboardSubscriptionsAndTripsParityTest {
 
         // First call fails executeBatchUpdate -> must not cache
         val res1 = client.ensureSubscriptionsTabExists(spreadsheetId)
-        assertTrue(res1 is Result.Success)
+        assertTrue("a failed repair is reported", res1 is Result.Error)
         assertEquals(1, client.batchUpdateCount)
 
         // Now repair succeeds -> because first failed, second call must try again
