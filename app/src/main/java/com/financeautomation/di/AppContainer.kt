@@ -356,8 +356,8 @@ class DefaultAppContainer(
             subscriptionsSheetSyncCoordinatorProvider = { subscriptionsSheetSyncCoordinator },
             tripsSheetSyncCoordinatorProvider = { tripsSheetSyncCoordinator },
             ioDispatcher = dispatcher,
-            onWorkbookReplaced = { year, _, _ ->
-                txnRepoProvider().requeueYearForNewWorkbook(year)
+            onWorkbookReplaced = { year, oldId, _ ->
+                txnRepoProvider().requeueYearForNewWorkbook(year, oldId.takeIf { it.isNotBlank() })
             }
         )
     }
