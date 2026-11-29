@@ -6,6 +6,7 @@ import com.financeautomation.data.local.entity.CompanionEntity
 import com.financeautomation.data.remote.ConfigSyncCoordinator
 import com.financeautomation.domain.model.Companion
 import com.financeautomation.domain.repository.ConfigSyncLocalGateway
+import com.financeautomation.domain.repository.recordRename
 import com.financeautomation.domain.repository.PeopleRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -112,13 +113,22 @@ class PeopleRepositoryImpl(
     }
 
     override suspend fun updateCompanion(companion: Companion): Unit = withContext(ioDispatcher) {
+        recordFriendRename(companion.id, companion.name)
         resolveDao().update(CompanionEntity.fromDomain(companion))
         configSyncCoordinator?.schedulePush()
     }
 
     override suspend fun updateCompanionName(id: String, newName: String): Unit = withContext(ioDispatcher) {
+        recordFriendRename(id, newName.trim())
         resolveDao().updateName(id, newName.trim())
         configSyncCoordinator?.schedulePush()
+    }
+
+    private suspend fun recordFriendRename(id: String, newName: String) {
+        val before = resolveDao().getById(id)?.name ?: return
+        localGateway?.recordRename(
+            com.financeautomation.core.constants.ConfigConstants.TYPE_PERSON, before, newName, System.currentTimeMillis()
+        )
     }
 
     override suspend fun deleteCompanion(companion: Companion): Unit = withContext(ioDispatcher) {

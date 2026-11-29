@@ -146,6 +146,9 @@ interface ConfigSyncLocalGateway {
      */
     suspend fun recordTombstone(type: String, key: String, updatedAt: Long = System.currentTimeMillis()) {}
 
+    /** Forgets a deletion that was not sent yet, because the name is in use again. */
+    suspend fun clearTombstone(type: String, key: String) {}
+
     /**
      * Reconciles a remote companion row against local database.
      * Updates or inserts only if remote timestamp is newer.
@@ -187,3 +190,16 @@ interface ConfigSyncLocalGateway {
     suspend fun markAllLocalItemsDirty()
 }
 
+/**
+ * The settings tab is keyed by name, so a rename is a new row plus the removal of the old one. A change of case only
+ * is the same row.
+ */
+suspend fun ConfigSyncLocalGateway.recordRename(type: String, oldName: String, newName: String, at: Long) {
+    if (com.financeautomation.domain.model.ConfigRow.compositeKeyOf(type, oldName) ==
+        com.financeautomation.domain.model.ConfigRow.compositeKeyOf(type, newName)
+    ) {
+        return
+    }
+    clearTombstone(type, newName)
+    recordTombstone(type, oldName, at)
+}

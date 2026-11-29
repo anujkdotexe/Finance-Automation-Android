@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -390,6 +391,11 @@ class SettingsCustomizationCoordinator(
         scope.launch(ioDispatcher) {
             val companion = peopleRepository.getCompanionById(companionId)
             val oldName = companion?.name
+            // Saved entries keep the friend's name in the sheet, and the next sync would bring the old name back
+            if (oldName != null && !oldName.equals(cleanName, ignoreCase = true) && isNamedInEntries(oldName)) {
+                uiState.update { it.copy(errorMessage = UiText.res(R.string.settings_err_friend_in_entries, oldName)) }
+                return@launch
+            }
             peopleRepository.updateCompanionName(companionId, cleanName)
             if (oldName != null && !oldName.equals(cleanName, ignoreCase = true)) {
                 transactionRepository?.updateCompanionName(oldName, cleanName)
@@ -397,6 +403,12 @@ class SettingsCustomizationCoordinator(
             }
             uiState.update { it.copy(userMessage = UiText.res(R.string.settings_msg_renamed_companion, cleanName)) }
         }
+    }
+
+    private suspend fun isNamedInEntries(name: String): Boolean {
+        fun String.names() = com.financeautomation.domain.utils.AccountingUtils.tokens(this).any { it.equals(name, ignoreCase = true) }
+        val inExpenses = transactionRepository?.getTransactions()?.first()?.any { it.companions.names() } == true
+        return inExpenses || resolvePayableDao()?.getAll()?.any { it.paidBy.names() } == true
     }
 
     fun onRenameAccount(accountId: String, newName: String, lastFourDigits: String? = null) {

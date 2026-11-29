@@ -29,6 +29,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import com.financeautomation.domain.model.ConfigRow
 
 /**
  * Implementation of [ConfigSyncLocalGateway] coordinating Room SQLite DAOs
@@ -195,6 +196,28 @@ class ConfigSyncLocalGatewayImpl(
         )
     }
 
+    override suspend fun clearTombstone(type: String, key: String): Unit = withContext(ioDispatcher) {
+        val prefDao = resolvePreferenceDao()
+        pendingTombstones(prefDao, type, key).forEach { prefDao.deletePreference(it.key) }
+    }
+
+    private suspend fun pendingTombstones(prefDao: PreferenceDao, type: String, name: String): List<PreferenceEntity> {
+        val wanted = ConfigRow.compositeKeyOf(type, name)
+        return prefDao.getDirtyPreferences().filter { saved ->
+            val parts = saved.key.split(':', limit = 3)
+            parts.size == 3 && parts[0] == "tombstone" && ConfigRow.compositeKeyOf(parts[1], parts[2]) == wanted
+        }
+    }
+
+    /**
+     * True when this phone removed or renamed [name] after the sheet row was written and has not sent that yet.
+     * Such a row must not add the item back.
+     */
+    private suspend fun removalNotSentYet(type: String, name: String, rowUpdatedAt: Long): Boolean {
+        val prefDao = directPreferenceDao ?: dbProvider?.invoke()?.preferenceDao() ?: return false
+        return pendingTombstones(prefDao, type, name).any { it.updatedAt >= rowUpdatedAt }
+    }
+
     override suspend fun markAccountsClean(ids: List<String>): Unit = withContext(ioDispatcher) {
         if (ids.isNotEmpty()) {
             resolveAccountDao().markClean(ids)
@@ -312,7 +335,7 @@ class ConfigSyncLocalGatewayImpl(
         val takesDefault = isDefault && !deleted &&
             (currentDefault == null || currentDefault.id == existing?.id || currentDefault.updatedAt <= updatedAt)
         if (existing == null) {
-            if (!deleted) {
+            if (!deleted && !removalNotSentYet(ConfigConstants.TYPE_ACCOUNT, name, updatedAt)) {
                 val newId = "acc_${UUID.randomUUID().toString().take(8)}"
                 accountDao.insert(
                     AccountEntity(
@@ -374,7 +397,7 @@ class ConfigSyncLocalGatewayImpl(
         val categoryDao = resolveCategoryDao()
         val existing = categoryDao.getByName(name)
         if (existing == null) {
-            if (!deleted) {
+            if (!deleted && !removalNotSentYet(ConfigConstants.TYPE_CATEGORY, name, updatedAt)) {
                 val newId = "cat_${UUID.randomUUID().toString().take(8)}"
                 categoryDao.insert(
                     CategoryEntity(
@@ -427,7 +450,7 @@ class ConfigSyncLocalGatewayImpl(
         val companionDao = resolveCompanionDao()
         val existing = companionDao.getByName(name)
         if (existing == null) {
-            if (!deleted) {
+            if (!deleted && !removalNotSentYet(ConfigConstants.TYPE_PERSON, name, updatedAt)) {
                 val newId = "comp_${UUID.randomUUID().toString().take(8)}"
                 companionDao.insert(
                     CompanionEntity(
@@ -475,7 +498,7 @@ class ConfigSyncLocalGatewayImpl(
         val tripTagDao = resolveTripTagDao()
         val existing = tripTagDao.getByName(name)
         if (existing == null) {
-            if (!deleted) {
+            if (!deleted && !removalNotSentYet(ConfigConstants.TYPE_TRIP, name, updatedAt)) {
                 val newId = "tag_${UUID.randomUUID().toString().take(8)}"
                 tripTagDao.insert(
                     TripTagEntity(

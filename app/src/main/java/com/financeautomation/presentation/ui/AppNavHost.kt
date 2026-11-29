@@ -316,17 +316,10 @@ fun AppNavHost(
         com.financeautomation.BuildConfig.BUILD_TYPE == "beta"
 
     val accountEmail = settingsState.googleAccountEmail
-    val accountDisplayName = remember(accountEmail) {
-        if (!accountEmail.isNullOrBlank()) {
-            if (accountEmail.contains("@")) {
-                accountEmail.substringBefore("@")
-            } else {
-                accountEmail
-            }
-        } else {
-            "Authorized User"
-        }
-    }
+    // Never the part of the address before the @: that would show what the masked line hides
+    val accountDisplayName = settingsState.googleAccountDisplayName?.takeIf { it.isNotBlank() } ?: "Google account"
+    val maskedAccountEmail = accountEmail?.takeIf { it.isNotBlank() }
+        ?.let { com.financeautomation.core.utils.MaskUtils.maskEmail(it) }
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -361,7 +354,7 @@ fun AppNavHost(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = accountEmail ?: "Local offline storage",
+                                text = maskedAccountEmail ?: "Local offline storage",
                                 style = FinanceTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -439,6 +432,8 @@ fun AppNavHost(
                                         AppRoutes.SETTINGS -> stringResource(R.string.settings_screen_title)
                                         AppRoutes.DIAGNOSTICS -> stringResource(R.string.nav_diagnostics_title)
                                         AppRoutes.ABOUT -> stringResource(R.string.nav_about_title)
+                                        AppRoutes.PRIVACY_POLICY -> stringResource(R.string.privacy_title)
+                                        AppRoutes.OPEN_SOURCE_LICENCES -> stringResource(R.string.licences_title)
                                         else -> stringResource(R.string.app_name)
                                     },
                                     style = FinanceTheme.typography.titleLarge,
@@ -487,7 +482,7 @@ fun AppNavHost(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                         Text(
-                                                            text = settingsState.googleAccountEmail ?: "Local offline storage",
+                                                            text = maskedAccountEmail ?: "Local offline storage",
                                                             style = FinanceTheme.typography.bodyMedium,
                                                             fontWeight = FontWeight.SemiBold
                                                         )

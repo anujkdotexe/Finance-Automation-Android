@@ -113,6 +113,7 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:launchMode="singleInstance"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Theme.FinanceAutomation.TranslucentSheet" />
 
         <activity-alias

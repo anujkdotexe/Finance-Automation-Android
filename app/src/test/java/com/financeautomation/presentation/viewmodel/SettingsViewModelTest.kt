@@ -1197,6 +1197,38 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun testRenameFriend_isRefusedWhileSavedEntriesNameThem() = runBlocking<Unit> {
+        val friend = Companion(id = "comp_charlie", name = "Charlie", balance = 0.0)
+        val peopleRepo = FakePeopleRepo(listOf(friend))
+        val payables = com.financeautomation.testutil.InMemoryPayableDao()
+        payables.upsert(
+            com.financeautomation.data.local.entity.PayableEntity(
+                uuid = "pay_t", dateIncurredSerial = 46000, timeSerial = 0.5, paidBy = "Charlie", whatFor = "Tea",
+                amountIOwe = 0.0, dateRepaidSerial = 46001, repaymentStatus = "Repaid", tabName = "Nov26", sheetRowIndex = 4
+            )
+        )
+        val state = MutableStateFlow(SettingsUiState(companions = listOf(friend)))
+        val coordinator = SettingsCustomizationCoordinator(
+            preferencesRepository = FakePreferencesRepository(),
+            peopleRepository = peopleRepo,
+            transactionRepository = null,
+            payableDao = payables,
+            payableDaoProvider = null,
+            accountRepository = null,
+            categoryRepository = null,
+            tripTagRepository = null,
+            scope = this,
+            uiState = state,
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        coordinator.onRenameCompanion("comp_charlie", "Charles")
+
+        assertEquals(null, peopleRepo.updatedName)
+        assertEquals(R.string.settings_err_friend_in_entries, state.value.errorMessage?.resId)
+    }
+
+    @Test
     fun testEndTrip_deactivatesTripTag() = runBlocking<Unit> {
         val activeTrip = TripTag(id = "trip_goa", name = "Goa 2026", isActive = true)
         val tripRepo = FakeTripTagRepo(listOf(activeTrip))
