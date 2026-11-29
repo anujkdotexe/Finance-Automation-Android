@@ -62,6 +62,8 @@ class SyncTransactionsWorker(
         const val KEY_SYNCED_COUNT: String = "synced_count"
         const val KEY_ERROR_MESSAGE: String = "error_message"
         const val MAX_RETRIES: Int = 3
+        /** A rate limit clears with time, so it gets more tries; the wait between them doubles each time. */
+        const val MAX_RATE_LIMIT_RETRIES: Int = 6
 
         internal var testRepository: TransactionRepository? = null
 
@@ -82,7 +84,10 @@ class SyncTransactionsWorker(
                         )
                     }
                     is DomainResult.Error -> {
-                        if (runAttemptCount < MAX_RETRIES) {
+                        val limit = result.exception
+                        val isRateLimit = limit is com.financeautomation.data.remote.GoogleSheetsApiException &&
+                            limit.statusCode == 429
+                        if (runAttemptCount < (if (isRateLimit) MAX_RATE_LIMIT_RETRIES else MAX_RETRIES)) {
                             PipelineTrail.record(PipelineStage.SYNC, PipelineCode.TRANSPORT_FAILURE)
                             androidx.work.ListenableWorker.Result.retry()
                         } else {

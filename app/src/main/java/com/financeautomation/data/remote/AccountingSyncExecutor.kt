@@ -1614,10 +1614,6 @@ open class AccountingSyncExecutor(
             ?: return Result.Error(IllegalStateException("InflowDao or provider must be supplied"))
         val entity = inDao.getById(item.transactionId)
             ?: return Result.Success(Unit)
-        // A voided income is copied the way a void leaves it on a sheet: no amount, and "[Void]" before the reason
-        val isVoid = entity.status.equals("VOID", ignoreCase = true)
-        val reason = if (isVoid && !entity.note.startsWith("[Void] ")) "[Void] ${entity.note}" else entity.note
-
         val existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, tabName, SheetSchemaConstants.COL_LETTER_INFLOW_UUID, entity.id)
             .let { res ->
                 if (res is Result.Success && res.data != null) res
@@ -1629,20 +1625,7 @@ open class AccountingSyncExecutor(
             return Result.Error(existingCheck.exception)
         }
 
-        val localDate = Instant.ofEpochMilli(entity.timestamp).atZone(DateSerialUtils.SHEET_ZONE).toLocalDate()
-        val localTime = Instant.ofEpochMilli(entity.timestamp).atZone(DateSerialUtils.SHEET_ZONE).toLocalTime()
-        val dateSerial = DateSerialUtils.toDateSerial(localDate)
-        val timeSerial = DateSerialUtils.toTimeSerial(localTime)
-        val cells = listOf(
-            dateSerial,
-            timeSerial,
-            entity.account,
-            entity.inflowType,
-            entity.source,
-            reason,
-            if (isVoid) 0.0 else entity.amount,
-            ""
-        )
+        val cells = restoreInflowCells(entity)
         val appendRes = googleSheetsClient.appendInflow(spreadsheetId, tabName, cells, uuid = entity.id)
         return when (appendRes) {
             is Result.Success -> Result.Success(Unit)
@@ -1658,11 +1641,12 @@ open class AccountingSyncExecutor(
     suspend fun executeRestorePayable(
         item: SyncQueueEntity,
         spreadsheetId: String,
-        tabName: String
+        tabName: String,
+        asCopied: com.financeautomation.data.local.entity.PayableEntity? = null
     ): Result<Unit> {
         val pDao = resolvePayableDao()
             ?: return Result.Error(IllegalStateException("PayableDao or provider must be supplied"))
-        val entity = pDao.getByUuid(item.transactionId)
+        val entity = asCopied ?: pDao.getByUuid(item.transactionId)
             ?: return Result.Success(Unit)
 
         val existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, tabName, SheetSchemaConstants.COL_LETTER_PAYABLE_UUID, entity.uuid)
@@ -1676,15 +1660,7 @@ open class AccountingSyncExecutor(
             return Result.Error(existingCheck.exception)
         }
 
-        val cells = listOf(
-            entity.dateIncurredSerial ?: "",
-            entity.timeSerial ?: "",
-            entity.paidBy,
-            entity.whatFor,
-            entity.amountIOwe,
-            entity.dateRepaidSerial ?: "",
-            entity.repaymentStatus
-        )
+        val cells = restorePayableCells(entity)
         val appendRes = googleSheetsClient.appendPayable(spreadsheetId, tabName, cells, uuid = entity.uuid)
         return when (appendRes) {
             is Result.Success -> Result.Success(Unit)
@@ -1693,6 +1669,32 @@ open class AccountingSyncExecutor(
         }
     }
 }
+
+/** An income as it is copied to a sheet: a voided one has no amount and "[Void]" before its reason. */
+internal fun restoreInflowCells(entity: com.financeautomation.data.local.entity.InflowEntity): List<Any?> {
+    val isVoid = entity.status.equals("VOID", ignoreCase = true)
+    val at = java.time.Instant.ofEpochMilli(entity.timestamp).atZone(com.financeautomation.core.utils.DateSerialUtils.SHEET_ZONE)
+    return listOf(
+        com.financeautomation.core.utils.DateSerialUtils.toDateSerial(at.toLocalDate()),
+        com.financeautomation.core.utils.DateSerialUtils.toTimeSerial(at.toLocalTime()),
+        entity.account,
+        entity.inflowType,
+        entity.source,
+        if (isVoid && !entity.note.startsWith("[Void] ")) "[Void] ${entity.note}" else entity.note,
+        if (isVoid) 0.0 else entity.amount,
+        ""
+    )
+}
+
+internal fun restorePayableCells(entity: com.financeautomation.data.local.entity.PayableEntity): List<Any?> = listOf(
+    entity.dateIncurredSerial ?: "",
+    entity.timeSerial ?: "",
+    entity.paidBy,
+    entity.whatFor,
+    entity.amountIOwe,
+    entity.dateRepaidSerial ?: "",
+    entity.repaymentStatus
+)
 
 /** Replaces the id of the Table 2 append in this plan with [inflowId] (ignored when blank). */
 internal fun AccountingPlan.withInflowRowUuid(inflowId: String): AccountingPlan {
