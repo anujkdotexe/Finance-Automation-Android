@@ -96,7 +96,8 @@ class SettingsViewModel(
     private val appLockManager: com.financeautomation.domain.security.AppLockManager? = null,
     private val privacySettings: com.financeautomation.domain.security.PrivacySettings? = null,
     private val accountSwitchGuard: com.financeautomation.data.account.AccountSwitchGuard? = null,
-    private val budgetRepository: com.financeautomation.domain.repository.BudgetRepository? = null
+    private val budgetRepository: com.financeautomation.domain.repository.BudgetRepository? = null,
+    private val subscriptionRepository: com.financeautomation.domain.repository.SubscriptionRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -112,6 +113,7 @@ class SettingsViewModel(
         categoryRepository = categoryRepository,
         tripTagRepository = tripTagRepository,
         budgetRepository = budgetRepository,
+        subscriptionRepository = subscriptionRepository,
         scope = viewModelScope,
         uiState = _uiState,
         ioDispatcher = ioDispatcher
@@ -484,7 +486,9 @@ class SettingsViewModel(
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             appLockManager: com.financeautomation.domain.security.AppLockManager? = null,
             privacySettings: com.financeautomation.domain.security.PrivacySettings? = null,
-            accountSwitchGuard: com.financeautomation.data.account.AccountSwitchGuard? = null
+            accountSwitchGuard: com.financeautomation.data.account.AccountSwitchGuard? = null,
+            budgetRepository: com.financeautomation.domain.repository.BudgetRepository? = null,
+            subscriptionRepository: com.financeautomation.domain.repository.SubscriptionRepository? = null
         ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -507,7 +511,9 @@ class SettingsViewModel(
                     ioDispatcher = ioDispatcher,
                     appLockManager = appLockManager,
                     accountSwitchGuard = accountSwitchGuard,
-                    privacySettings = privacySettings
+                    privacySettings = privacySettings,
+                    budgetRepository = budgetRepository,
+                    subscriptionRepository = subscriptionRepository
                 ) as T
             }
         }

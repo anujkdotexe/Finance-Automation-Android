@@ -2400,7 +2400,13 @@ object SheetProvisioner {
         category: String = "Subscriptions"
     ): String {
         val yy = (year % 100).toString().padStart(2, '0')
-        return """=IFERROR(SUMIFS(INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!G4:G"), INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!F4:F"), "$category", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Void]*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Carried*"), 0)"""
+        return "=" + DashboardFormulaBuilder.countedCategories(category).joinToString(" + ") { counted ->
+            paidThisMonthTerm(row1BasedIndex, yy, counted)
+        }
+    }
+
+    private fun paidThisMonthTerm(row1BasedIndex: Int, yy: String, category: String): String {
+        return """IFERROR(SUMIFS(INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!G4:G"), INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!F4:F"), "$category", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Void]*", INDIRECT("'" & TEXT(TODAY(), "mmm") & "$yy" & "'!D4:D"), "<>[Carried*"), 0)"""
     }
 
     fun buildPaidThisYearFormula(year: Int, row1BasedIndex: Int, category: String = "Subscriptions"): String {
