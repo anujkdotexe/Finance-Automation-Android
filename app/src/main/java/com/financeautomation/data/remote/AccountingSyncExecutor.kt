@@ -1614,9 +1614,9 @@ open class AccountingSyncExecutor(
             ?: return Result.Error(IllegalStateException("InflowDao or provider must be supplied"))
         val entity = inDao.getById(item.transactionId)
             ?: return Result.Success(Unit)
-        if (entity.status.equals("VOID", ignoreCase = true)) {
-            return Result.Success(Unit)
-        }
+        // A voided income is copied the way a void leaves it on a sheet: no amount, and "[Void]" before the reason
+        val isVoid = entity.status.equals("VOID", ignoreCase = true)
+        val reason = if (isVoid && !entity.note.startsWith("[Void] ")) "[Void] ${entity.note}" else entity.note
 
         val existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, tabName, SheetSchemaConstants.COL_LETTER_INFLOW_UUID, entity.id)
             .let { res ->
@@ -1639,8 +1639,8 @@ open class AccountingSyncExecutor(
             entity.account,
             entity.inflowType,
             entity.source,
-            entity.note,
-            entity.amount,
+            reason,
+            if (isVoid) 0.0 else entity.amount,
             ""
         )
         val appendRes = googleSheetsClient.appendInflow(spreadsheetId, tabName, cells, uuid = entity.id)
@@ -1664,9 +1664,6 @@ open class AccountingSyncExecutor(
             ?: return Result.Error(IllegalStateException("PayableDao or provider must be supplied"))
         val entity = pDao.getByUuid(item.transactionId)
             ?: return Result.Success(Unit)
-        if (entity.repaymentStatus.equals("VOID", ignoreCase = true)) {
-            return Result.Success(Unit)
-        }
 
         val existingCheck = googleSheetsClient.findRowByUuid(spreadsheetId, tabName, SheetSchemaConstants.COL_LETTER_PAYABLE_UUID, entity.uuid)
             .let { res ->

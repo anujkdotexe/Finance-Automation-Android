@@ -67,18 +67,21 @@ class ConfigSyncCoordinator(
     private var pendingPushJob: Job? = null
     var onTriggerQueueSync: (() -> Unit)? = null
 
+    private val enqueueMutex = Mutex()
+
     /**
-     * Schedules a debounced configuration push. Subsequent calls within [debounceMs]
-     * cancel the earlier pending timer. When the timer fires, one durable OP_CONFIG_PUSH
-     * item is enqueued into sync_queue (coalesced) and queue processing is triggered.
+     * Saves one OP_CONFIG_PUSH in the queue at once, so a change is not lost if the app closes, then starts queue
+     * processing after [debounceMs]. A later call within that time restarts only the wait.
      */
     fun schedulePush(debounceMs: Long = defaultDebounceMs) {
+        // Not part of the cancellable wait below
+        val saved = applicationScope.launch(ioDispatcher) { enqueueDurablePush() }
         synchronized(this) {
             pendingPushJob?.cancel()
             pendingPushJob = applicationScope.launch(ioDispatcher) {
                 try {
                     if (debounceMs > 0) delay(debounceMs)
-                    enqueueDurablePush()
+                    saved.join()
                     onTriggerQueueSync?.invoke()
                 } catch (e: CancellationException) {
                     throw e
@@ -88,13 +91,16 @@ class ConfigSyncCoordinator(
     }
 
     /**
-     * Enqueues one OP_CONFIG_PUSH operation into sync_queue if not already pending.
+     * Leaves exactly one waiting OP_CONFIG_PUSH, newly made. An update already being sent is replaced too: it may
+     * have read the data before this change, and finishing it removes only its own entry.
      */
     suspend fun enqueueDurablePush(): Result<Unit> = withContext(ioDispatcher) {
         safeCall {
-            val dao = resolveSyncQueueDao()
-            val pendingCount = dao.countPendingOperations(SyncQueueEntity.OP_CONFIG_PUSH)
-            if (pendingCount == 0) {
+            enqueueMutex.withLock {
+                val dao = resolveSyncQueueDao()
+                dao.getAllPending()
+                    .filter { it.operationType == SyncQueueEntity.OP_CONFIG_PUSH }
+                    .forEach { dao.deleteById(it.id) }
                 dao.insert(
                     SyncQueueEntity(
                         transactionId = "config_push_${System.currentTimeMillis()}",
@@ -105,6 +111,7 @@ class ConfigSyncCoordinator(
                         status = SyncQueueEntity.STATUS_PENDING
                     )
                 )
+                Unit
             }
         }
     }

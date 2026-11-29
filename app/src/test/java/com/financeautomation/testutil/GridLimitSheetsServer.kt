@@ -31,6 +31,9 @@ class GridLimitSheetsServer(private val clock: Clock = Clock.systemUTC()) {
     private val tabs = mutableListOf<Tab>()
     private var nextId = 100
 
+    /** A batch update whose text contains this is refused, to stand in for any other reason Google might have. */
+    var refuseBatchContaining: String? = null
+
     /** The reason for every batch update that was refused. */
     val rejected = mutableListOf<String>()
 
@@ -65,7 +68,12 @@ class GridLimitSheetsServer(private val clock: Clock = Clock.systemUTC()) {
             request.method == "GET" -> spreadsheetJson()
             request.method == "POST" && url.endsWith(":batchUpdate") && !url.contains("values") -> {
                 val sent = request.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
-                val problem = applyBatch(Json.parseToJsonElement(sent).jsonObject["requests"]!!.jsonArray)
+                val refused = refuseBatchContaining?.takeIf { sent.contains(it) }
+                val problem = if (refused != null) {
+                    "Refused for the test"
+                } else {
+                    applyBatch(Json.parseToJsonElement(sent).jsonObject["requests"]!!.jsonArray)
+                }
                 if (problem == null) {
                     """{"replies":[]}"""
                 } else {
@@ -127,6 +135,11 @@ class GridLimitSheetsServer(private val clock: Clock = Clock.systemUTC()) {
                         grid?.int("columnCount") ?: 26
                     )
                 )
+                return null
+            }
+            "deleteSheet" -> {
+                val target = byId(body.int("sheetId") ?: 0) ?: return "No grid with that id"
+                tabs.remove(target)
                 return null
             }
             "updateSheetProperties" -> {
