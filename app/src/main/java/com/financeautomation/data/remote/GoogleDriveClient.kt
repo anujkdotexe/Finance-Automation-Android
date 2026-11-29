@@ -48,7 +48,7 @@ open class GoogleDriveClient(
     open suspend fun findOrCreateFolder(folderName: String): Result<String> = withContext(Dispatchers.IO) {
         try {
             val escapedFolderName = com.financeautomation.core.utils.SinkEscaper.driveQueryLiteral(folderName)
-            val query = "(appProperties has { key='app' and value='FinanceAutomation' } or name = '$escapedFolderName') and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+            val query = "(appProperties has { key='app' and value='FinanceAutomation' } or name = '$escapedFolderName') and mimeType = 'application/vnd.google-apps.folder' and trashed = false and 'me' in owners"
             val searchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
                 .addQueryParameter("fields", "files(id, name)")
@@ -127,10 +127,10 @@ open class GoogleDriveClient(
             // First check if a workbook with appProperties already exists in this folder
             val resolvedYear = year ?: Regex("""\d{4}""").find(spreadsheetName)?.value?.toIntOrNull()
             val propertyQuery = if (resolvedYear != null) {
-                "appProperties has { key='app' and value='FinanceAutomation' } and appProperties has { key='fiscalYear' and value='$resolvedYear' } and '$folderId' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false"
+                "appProperties has { key='app' and value='FinanceAutomation' } and appProperties has { key='fiscalYear' and value='$resolvedYear' } and '$folderId' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and 'me' in owners"
             } else {
                 val escapedSpreadsheetName = com.financeautomation.core.utils.SinkEscaper.driveQueryLiteral(spreadsheetName)
-                "name = '$escapedSpreadsheetName' and '$folderId' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false"
+                "name = '$escapedSpreadsheetName' and '$folderId' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and 'me' in owners"
             }
 
             val searchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
@@ -162,7 +162,7 @@ open class GoogleDriveClient(
             // Fallback: search by exact name if property search returned empty
             if (resolvedYear != null) {
                 val escapedSpreadsheetName = com.financeautomation.core.utils.SinkEscaper.driveQueryLiteral(spreadsheetName)
-                val nameQuery = "name = '$escapedSpreadsheetName' and '$folderId' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false"
+                val nameQuery = "name = '$escapedSpreadsheetName' and '$folderId' in parents and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and 'me' in owners"
                 val nameSearchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
                     .addQueryParameter("q", nameQuery)
                     .addQueryParameter("fields", "files(id, name)")
@@ -253,7 +253,7 @@ open class GoogleDriveClient(
      */
     suspend fun findWorkbookForYear(year: Int): Result<String?> = withContext(Dispatchers.IO) {
         try {
-            val query = "appProperties has { key='app' and value='FinanceAutomation' } and appProperties has { key='fiscalYear' and value='$year' } and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false"
+            val query = "appProperties has { key='app' and value='FinanceAutomation' } and appProperties has { key='fiscalYear' and value='$year' } and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and 'me' in owners"
             val searchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
                 .addQueryParameter("fields", "files(id, name)")
@@ -370,7 +370,7 @@ open class GoogleDriveClient(
     suspend fun searchSpreadsheet(spreadsheetName: String): Result<String?> = withContext(Dispatchers.IO) {
         try {
             val escapedName = com.financeautomation.core.utils.SinkEscaper.driveQueryLiteral(spreadsheetName)
-            val query = "name = '$escapedName' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false"
+            val query = "name = '$escapedName' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and 'me' in owners"
             val searchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
                 .addQueryParameter("fields", "files(id, name)")
@@ -416,7 +416,7 @@ open class GoogleDriveClient(
         try {
             // Check if file already exists in folder
             val escapedName = com.financeautomation.core.utils.SinkEscaper.driveQueryLiteral(fileName)
-            val query = "name = '$escapedName' and '$folderId' in parents and trashed = false"
+            val query = "name = '$escapedName' and '$folderId' in parents and trashed = false and 'me' in owners"
             val searchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
                 .addQueryParameter("fields", "files(id, name)")
@@ -550,7 +550,7 @@ open class GoogleDriveClient(
      */
     open suspend fun findBackups(year: Int): Result<List<DriveBackupFile>> = withContext(Dispatchers.IO) {
         try {
-            val query = "appProperties has { key='app' and value='FinanceAutomationBackup' } and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false"
+            val query = "appProperties has { key='app' and value='FinanceAutomationBackup' } and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false and 'me' in owners"
             val searchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
                 .addQueryParameter("fields", "files(id, name, parents, appProperties)")
@@ -597,7 +597,7 @@ open class GoogleDriveClient(
      */
     open suspend fun findOrCreateArchiveFolder(parentFolderId: String): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val query = "name = 'Archive' and '$parentFolderId' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+            val query = "name = 'Archive' and '$parentFolderId' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false and 'me' in owners"
             val searchUrl = "$baseUrl/files".toHttpUrl().newBuilder()
                 .addQueryParameter("q", query)
                 .addQueryParameter("fields", "files(id, name)")

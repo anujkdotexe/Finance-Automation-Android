@@ -30,6 +30,8 @@ sealed interface VoidDecision {
         DEBT_OFFSET,
         AMBIGUOUS_DEBT_MATCH,
         DEBT_CARRIED_FORWARD,
+        /** A friend paid back part of this split, or it was set off against what the owner owed them. */
+        RECEIVABLE_PARTLY_SETTLED,
         SHEET_READ_FAILED,
         CARRIED_COPY
     }
