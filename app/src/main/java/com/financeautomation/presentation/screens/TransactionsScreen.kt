@@ -1,5 +1,7 @@
 package com.financeautomation.presentation.screens
 
+import com.financeautomation.presentation.components.InflowKind
+import com.financeautomation.presentation.components.inflowKind
 import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -341,32 +343,34 @@ fun TransactionsContent(
         Spacer(modifier = Modifier.height(FinanceTheme.spacing.xs))
 
         // 3. Month Total Row
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = FinanceTheme.spacing.xs),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text(
-                    text = stringResource(R.string.txn_your_share),
-                    style = FinanceTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (state.totalOut > 0.0) {
+        if (!"income".equals(state.activeFilter.status, ignoreCase = true)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = FinanceTheme.spacing.xs),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
                     Text(
-                        text = stringResource(R.string.txns_total_paid, formatRupeesAuto(state.totalOut)),
-                        style = FinanceTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                        text = stringResource(R.string.txn_your_share),
+                        style = FinanceTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (state.totalOut > 0.0) {
+                        Text(
+                            text = stringResource(R.string.txns_total_paid, formatRupeesAuto(state.totalOut)),
+                            style = FinanceTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
+                        )
+                    }
                 }
+                Text(
+                    text = formatRupeesAuto(state.myShare),
+                    style = FinanceTheme.typography.numeric.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
             }
-            Text(
-                text = formatRupeesAuto(state.myShare),
-                style = FinanceTheme.typography.numeric.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
         }
 
         Spacer(modifier = Modifier.height(FinanceTheme.spacing.xs))
@@ -655,11 +659,13 @@ fun TransactionsContent(
                                     style = FinanceTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Text(
-                                    text = formatRupeesAuto(group.dayMyShare),
-                                    style = FinanceTheme.typography.numericMicro,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                                if (group.transactions.isNotEmpty()) {
+                                    Text(
+                                        text = formatRupeesAuto(group.dayMyShare),
+                                        style = FinanceTheme.typography.numericMicro,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
@@ -820,11 +826,11 @@ fun IncomeDetailSheet(
     var deleteSheetRow by rememberSaveable { mutableStateOf(false) }
 
     val displayTitle = inflow.source.ifBlank {
-        when (inflow.inflowType.uppercase()) {
-            "FRIEND_SETTLEMENT" -> "Friend settlement"
-            "SELF_TRANSFER" -> "Self transfer"
-            "REFUND" -> "Refund"
-            else -> "Income"
+        when (inflowKind(inflow.inflowType)) {
+            InflowKind.SETTLEMENT -> "Friend settlement"
+            InflowKind.TRANSFER -> "Self transfer"
+            InflowKind.REFUND -> "Refund"
+            InflowKind.INCOME -> "Income"
         }
     }
 
