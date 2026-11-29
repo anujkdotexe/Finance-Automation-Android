@@ -708,6 +708,41 @@ class TransactionsViewModelTest {
     }
 
     @Test
+    fun showingVoidedRowsDoesNotChangeTheMonthTotal() = runTest {
+        val tRepo = FakeTransactionRepo()
+        val iRepo = FakeInflowRepo()
+        val ts = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata")).apply {
+            set(Calendar.DAY_OF_MONTH, 15)
+            set(Calendar.HOUR_OF_DAY, 12)
+        }.timeInMillis
+        tRepo.insertTransaction(
+            Transaction(
+                id = "t_spent", timestamp = ts, dateSerial = 46330, timeSerial = 0.5, account = "SBI",
+                merchant = "Shoes", category = "Shopping", totalAmount = 1000.0, companions = "Personal",
+                myShare = 1000.0, owedToMe = 0.0, status = TransactionStatus.PERSONAL,
+                reviewState = com.financeautomation.core.model.ReviewState.CONFIRMED
+            )
+        )
+        iRepo.insertInflow(
+            Inflow(
+                id = "inf_back", timestamp = ts + 1000L, amount = 130.0, account = "SBI",
+                inflowType = "Refund", source = "Store", note = ""
+            )
+        )
+        val vm = TransactionsViewModel(tRepo, inflowRepository = iRepo, ioDispatcher = testDispatcher)
+        advanceUntilIdle()
+        assertEquals(870.0, vm.uiState.value.myShare, 0.001)
+
+        vm.setFilter(TransactionFilter(showVoid = true))
+        advanceUntilIdle()
+        assertEquals(870.0, vm.uiState.value.myShare, 0.001)
+
+        vm.setFilter(TransactionFilter(status = "Void"))
+        advanceUntilIdle()
+        assertEquals(870.0, vm.uiState.value.myShare, 0.001)
+    }
+
+    @Test
     fun testVoidInflow_callsRepositoryWithCorrectId() = runTest {
         val tRepo = FakeTransactionRepo()
         val iRepo = FakeInflowRepo()
