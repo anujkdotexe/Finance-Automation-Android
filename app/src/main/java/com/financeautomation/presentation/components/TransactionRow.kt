@@ -199,11 +199,11 @@ fun TransactionAccountChip(
 /** Short label for an inflow type, shared by the list row and the income detail sheet. */
 @Composable
 fun inflowTypeLabel(inflowType: String): String = stringResource(
-    when (inflowType.uppercase()) {
-        "FRIEND_SETTLEMENT" -> R.string.inflow_type_settlement
-        "SELF_TRANSFER" -> R.string.inflow_type_transfer_short
-        "REFUND" -> R.string.inflow_type_refund
-        else -> R.string.txn_chip_income
+    when (inflowKind(inflowType)) {
+        InflowKind.SETTLEMENT -> R.string.inflow_type_settlement
+        InflowKind.TRANSFER -> R.string.inflow_type_transfer_short
+        InflowKind.REFUND -> R.string.inflow_type_refund
+        InflowKind.INCOME -> R.string.txn_chip_income
     }
 )
 
@@ -220,11 +220,11 @@ fun InflowRow(
 ) {
     val isVoid = status.equals("VOID", ignoreCase = true)
     val rawDisplayTitle = source.ifBlank {
-        when (inflowType.uppercase()) {
-            "FRIEND_SETTLEMENT" -> "Friend settlement"
-            "SELF_TRANSFER" -> "Self transfer"
-            "REFUND" -> "Refund"
-            else -> "Income"
+        when (inflowKind(inflowType)) {
+            InflowKind.SETTLEMENT -> "Friend settlement"
+            InflowKind.TRANSFER -> "Self transfer"
+            InflowKind.REFUND -> "Refund"
+            InflowKind.INCOME -> "Income"
         }
     }
     val cleanTitle = stripVoidPrefix(rawDisplayTitle)
