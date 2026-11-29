@@ -189,10 +189,10 @@ object DashboardFormulaBuilder {
      * Builds the Paid This Year formula for row [row1BasedIndex] summing across the 12 month tabs of [year].
      * Each month is evaluated as an independent IFERROR term returning 0 if the tab is missing or has no matches.
      */
-    fun buildPaidThisYearFormula(year: Int, row1BasedIndex: Int): String {
+    fun buildPaidThisYearFormula(year: Int, row1BasedIndex: Int, category: String = "Subscriptions"): String {
         val tabs = monthTabsForYear(year)
         val terms = tabs.map { tab ->
-            """IFERROR(SUMIFS(INDIRECT("'$tab'!G4:G"), INDIRECT("'$tab'!F4:F"), "Subscriptions", INDIRECT("'$tab'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'$tab'!D4:D"), "<>[Void]*", INDIRECT("'$tab'!D4:D"), "<>[Carried*"), 0)"""
+            """IFERROR(SUMIFS(INDIRECT("'$tab'!G4:G"), INDIRECT("'$tab'!F4:F"), "$category", INDIRECT("'$tab'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'$tab'!D4:D"), "<>[Void]*", INDIRECT("'$tab'!D4:D"), "<>[Carried*"), 0)"""
         }
         return "=" + terms.joinToString(" + ")
     }
@@ -202,10 +202,10 @@ object DashboardFormulaBuilder {
      * Each month is evaluated as an independent IFERROR term inside MAX returning 0 if the tab is missing or has no matches.
      * When all terms return 0, the outer IFERROR returns empty string or 0 formatted as date with blank on zero.
      */
-    fun buildLastPaidDateFormula(year: Int, row1BasedIndex: Int): String {
+    fun buildLastPaidDateFormula(year: Int, row1BasedIndex: Int, category: String = "Subscriptions"): String {
         val tabs = monthTabsForYear(year)
         val innerTerms = tabs.joinToString(", ") { tab ->
-            """IFERROR(MAXIFS(INDIRECT("'$tab'!A4:A"), INDIRECT("'$tab'!F4:F"), "Subscriptions", INDIRECT("'$tab'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'$tab'!D4:D"), "<>[Void]*", INDIRECT("'$tab'!D4:D"), "<>[Carried*"), 0)"""
+            """IFERROR(MAXIFS(INDIRECT("'$tab'!A4:A"), INDIRECT("'$tab'!F4:F"), "$category", INDIRECT("'$tab'!D4:D"), "*" & A$row1BasedIndex & "*", INDIRECT("'$tab'!D4:D"), "<>[Void]*", INDIRECT("'$tab'!D4:D"), "<>[Carried*"), 0)"""
         }
         return """=IFERROR(MAX($innerTerms), "")"""
     }
