@@ -107,7 +107,9 @@ class MainActivity : FragmentActivity() {
             ioDispatcher = app.appContainer.ioDispatcher,
             appLockManager = app.appContainer.appLockManager,
             privacySettings = app.appContainer.privacySettings,
-            accountSwitchGuard = app.appContainer.accountSwitchGuard
+            accountSwitchGuard = app.appContainer.accountSwitchGuard,
+            budgetRepository = app.appContainer.budgetRepository,
+            subscriptionRepository = app.appContainer.subscriptionRepository
         )
     }
 

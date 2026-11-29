@@ -1608,7 +1608,8 @@ open class AccountingSyncExecutor(
     suspend fun executeRestoreInflow(
         item: SyncQueueEntity,
         spreadsheetId: String,
-        tabName: String
+        tabName: String,
+        settledDebts: Boolean = false
     ): Result<Unit> {
         val inDao = resolveInflowDao()
             ?: return Result.Error(IllegalStateException("InflowDao or provider must be supplied"))
@@ -1625,7 +1626,7 @@ open class AccountingSyncExecutor(
             return Result.Error(existingCheck.exception)
         }
 
-        val cells = restoreInflowCells(entity)
+        val cells = restoreInflowCells(entity, settledDebts)
         val appendRes = googleSheetsClient.appendInflow(spreadsheetId, tabName, cells, uuid = entity.id)
         return when (appendRes) {
             is Result.Success -> Result.Success(Unit)
@@ -1671,7 +1672,10 @@ open class AccountingSyncExecutor(
 }
 
 /** An income as it is copied to a sheet: a voided one has no amount and "[Void]" before its reason. */
-internal fun restoreInflowCells(entity: com.financeautomation.data.local.entity.InflowEntity): List<Any?> {
+internal fun restoreInflowCells(
+    entity: com.financeautomation.data.local.entity.InflowEntity,
+    settledDebts: Boolean = false
+): List<Any?> {
     val isVoid = entity.status.equals("VOID", ignoreCase = true)
     val at = java.time.Instant.ofEpochMilli(entity.timestamp).atZone(com.financeautomation.core.utils.DateSerialUtils.SHEET_ZONE)
     return listOf(
@@ -1682,7 +1686,7 @@ internal fun restoreInflowCells(entity: com.financeautomation.data.local.entity.
         entity.source,
         if (isVoid && !entity.note.startsWith("[Void] ")) "[Void] ${entity.note}" else entity.note,
         if (isVoid) 0.0 else entity.amount,
-        ""
+        if (settledDebts && !isVoid) com.financeautomation.data.repository.SettledInflowMarker.COPIED_LINKED_TEXT else ""
     )
 }
 
