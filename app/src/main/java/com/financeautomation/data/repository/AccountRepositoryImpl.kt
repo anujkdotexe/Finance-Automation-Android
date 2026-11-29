@@ -9,6 +9,7 @@ import com.financeautomation.data.remote.ConfigSyncCoordinator
 import com.financeautomation.domain.model.Account
 import com.financeautomation.domain.repository.AccountRepository
 import com.financeautomation.domain.repository.ConfigSyncLocalGateway
+import com.financeautomation.domain.repository.recordRename
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -109,6 +110,7 @@ class AccountRepositoryImpl(
         if (effectiveAccount.isDefault) {
             dao.clearDefaultFlag()
         }
+        localGateway?.clearTombstone(com.financeautomation.core.constants.ConfigConstants.TYPE_ACCOUNT, effectiveAccount.name)
         dao.insert(AccountEntity.fromDomain(effectiveAccount))
         configSyncCoordinator?.schedulePush()
     }
@@ -117,6 +119,12 @@ class AccountRepositoryImpl(
         val dao = resolveDao()
         if (account.isDefault) {
             dao.clearDefaultFlag()
+        }
+        val before = dao.getById(account.id)?.name
+        if (before != null) {
+            localGateway?.recordRename(
+                com.financeautomation.core.constants.ConfigConstants.TYPE_ACCOUNT, before, account.name, clock.millis()
+            )
         }
         dao.update(AccountEntity.fromDomain(account))
         configSyncCoordinator?.schedulePush()

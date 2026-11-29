@@ -4,6 +4,7 @@ import com.financeautomation.core.constants.CategoryConstants
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -141,7 +142,7 @@ fun AddSubscriptionSheet(
         sheetState = sheetState,
         containerColor = FinanceTheme.colors.surfaceContainerLowest,
         shape = FinanceShapes.sheet,
-        modifier = modifier
+        modifier = modifier.statusBarsPadding()
     ) {
         Column(
             modifier = Modifier
