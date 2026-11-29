@@ -1242,7 +1242,23 @@ class TransactionRepositoryImpl(
         }
     }
 
-    override suspend fun requeueYearForNewWorkbook(year: Int) = withContext(ioDispatcher) {
+    override suspend fun requeueYearForNewWorkbook(year: Int) = requeueYearForNewWorkbook(year, null)
+
+    /** The tab of every expense row in [workbookId], by id. Empty when that workbook cannot be read any more. */
+    private suspend fun expenseTabsOf(workbookId: String?): Map<String, String> {
+        val sheets = googleSheetsClient
+        if (workbookId.isNullOrBlank() || sheets == null) return emptyMap()
+        val snapshot = sheets.readLedgerSnapshot(workbookId)
+        if (snapshot !is Result.Success) {
+            Diagnostics.record("WorkbookRecovery", "OLD_WORKBOOK_UNREADABLE")
+            return emptyMap()
+        }
+        return snapshot.data.monthTabs.flatMap { month ->
+            month.debits.mapNotNull { row -> row.uuid?.takeIf { it.isNotBlank() }?.let { it to month.tabName } }
+        }.toMap()
+    }
+
+    override suspend fun requeueYearForNewWorkbook(year: Int, previousWorkbookId: String?) = withContext(ioDispatcher) {
         withSyncLock {
             Diagnostics.record("WorkbookRecovery", "WORKBOOK_REPLACED")
 
@@ -1257,12 +1273,35 @@ class TransactionRepositoryImpl(
             val inDao = resolveInflowDao()
             val pDao = resolvePayableDao()
 
-            // A carried copy keeps its original date, so the year of the date can name the wrong workbook
-            fun homeYear(txn: TransactionEntity): Int =
-                com.financeautomation.domain.usecase.CarriedCopies.homeMonth(txn.merchant)?.year
-                    ?: Instant.ofEpochMilli(txn.timestamp).atZone(zone).year
+            // A carried copy keeps its original date, so neither the month nor the year of its date says where it is.
+            // The replaced workbook does, when it can still be read; otherwise it is the month after its source
             val previousYearStart = ZonedDateTime.of(year - 1, 1, 1, 0, 0, 0, 0, zone).toInstant().toEpochMilli()
-            val txns = tDao.getAllForYear(previousYearStart, endMillis).filter { homeYear(it) == year }
+            val dated = tDao.getAllForYear(previousYearStart, endMillis)
+            val hasCopies = dated.any { com.financeautomation.domain.usecase.CarriedCopies.homeMonth(it.merchant) != null }
+            val oldTabs = if (hasCopies) expenseTabsOf(previousWorkbookId) else emptyMap()
+            fun oldTab(txn: TransactionEntity): String? =
+                oldTabs[txn.id]?.takeIf { com.financeautomation.domain.usecase.CarriedCopies.homeMonth(txn.merchant) != null }
+            fun homeYear(txn: TransactionEntity): Int =
+                oldTab(txn)?.takeLast(2)?.toIntOrNull()?.let { 2000 + it }
+                    ?: com.financeautomation.domain.usecase.CarriedCopies.homeMonth(txn.merchant)?.year
+                    ?: Instant.ofEpochMilli(txn.timestamp).atZone(zone).year
+            // A voided row that was on a sheet stays there marked [Void]. One removed from the sheet is gone from
+            // the phone too, and one voided before it was ever sent has no row number
+            // A void still waiting to be sent is left alone here: it may be removing that row from the sheet
+            val waitingIds = qDao.getActiveTransactionIds().toSet()
+            val debtsOfWaitingVoids = waitingIds.flatMap { id -> qDao.getAllQueueFlow().first().filter { it.transactionId == id } }
+                .filter { it.operationType == SyncQueueEntity.OP_VOID }
+                .mapNotNull { AccountingRequestJsonAdapter.voidExpenseRequestFromJson(it.payloadJson).linkedPayableId }
+                .toSet()
+            val voidedOnSheet = tDao.getTransactionsFlow().first().filter {
+                it.id !in waitingIds &&
+                it.status.equals("Void", ignoreCase = true) && it.sheetRowIndex != null &&
+                    it.timestamp >= previousYearStart && it.timestamp < endMillis
+            }
+            val txns = (dated + voidedOnSheet)
+                .distinctBy { it.id }
+                .filter { homeYear(it) == year }
+                .sortedBy { it.timestamp }
             // An expense still waiting for its first delivery has not been split or netted on any sheet yet
             val neverDelivered = qDao.getAllPending()
                 .filter {
@@ -1270,8 +1309,20 @@ class TransactionRepositoryImpl(
                 }
                 .map { it.transactionId }
                 .toSet()
-            val inflows = inDao?.getAllForYear(startMillis, endMillis).orEmpty()
-            val payables = pDao?.getAllForYear(startSerial, endSerial, startMillis, endMillis).orEmpty()
+            val voidInflows = inDao?.getAllInflows()?.first().orEmpty().filter {
+                it.status.equals("VOID", ignoreCase = true) && it.timestamp >= startMillis && it.timestamp < endMillis
+            }
+            val inflows = (inDao?.getAllForYear(startMillis, endMillis).orEmpty() + voidInflows)
+                .distinctBy { it.id }
+                .sortedBy { it.timestamp }
+            val voidPayables = pDao?.getAll().orEmpty().filter {
+                it.uuid !in debtsOfWaitingVoids &&
+                it.repaymentStatus.equals("Void", ignoreCase = true) &&
+                    (it.dateIncurredSerial?.let { day -> day >= startSerial && day < endSerial }
+                        ?: (it.updatedAt >= startMillis && it.updatedAt < endMillis))
+            }
+            val payables = (pDao?.getAllForYear(startSerial, endSerial, startMillis, endMillis).orEmpty() + voidPayables)
+                .distinctBy { it.uuid }
             val activeIds = qDao.getActiveTransactionIds().toSet()
 
             val voidYearIds = activeIds.filter { id ->
@@ -1310,7 +1361,11 @@ class TransactionRepositoryImpl(
                         SyncQueueEntity(
                             transactionId = txn.id,
                             operationType = SyncQueueEntity.OP_INSERT,
-                            payloadJson = if (txn.id in neverDelivered) txn.id else RESTORE_ROW_PREFIX + txn.id,
+                            payloadJson = if (txn.id in neverDelivered) {
+                                txn.id
+                            } else {
+                                RESTORE_ROW_PREFIX + txn.id + (oldTab(txn)?.let { "$RESTORE_TAB_MARK$it" } ?: "")
+                            },
                             status = SyncQueueEntity.STATUS_PENDING,
                             createdAt = baseTimestamp + (restoreIndex++) * 10L
                         )
@@ -2690,7 +2745,8 @@ class TransactionRepositoryImpl(
                 val isRestoredRow = item.operationType == SyncQueueEntity.OP_INSERT &&
                     item.payloadJson.startsWith(RESTORE_ROW_PREFIX)
                 val restoredHome = if (isRestoredRow) {
-                    com.financeautomation.domain.usecase.CarriedCopies.homeMonth(txn.merchant)
+                    parseMonthTab(item.payloadJson.substringAfterLast(RESTORE_TAB_MARK, ""))
+                        ?: com.financeautomation.domain.usecase.CarriedCopies.homeMonth(txn.merchant)
                 } else {
                     null
                 }
@@ -2793,7 +2849,7 @@ class TransactionRepositoryImpl(
                             val uuidCheck = findDebitRow(spreadsheetId, tabName, txn.id, checkV1Fallback = (item.retryCount > 0))
                             if (uuidCheck is Result.Success && uuidCheck.data != null) {
                                 val existingRow = uuidCheck.data
-                                transactionDao.updateSyncState(txn.id, SyncState.SYNCED.name, existingRow)
+                                transactionDao.updateSyncState(txn.id, deliveredState(txnEntity), existingRow)
                                 syncQueueDao.delete(item)
                                 syncedCount++
                                 continue
@@ -2818,7 +2874,7 @@ class TransactionRepositoryImpl(
                                 }
                                 val writeUuidRes = googleSheetsClient.updateCell(spreadsheetId, tabName, "$debitCol$orphanRow", txn.id)
                                 if (writeUuidRes is Result.Success) {
-                                    transactionDao.updateSyncState(txn.id, SyncState.SYNCED.name, orphanRow)
+                                    transactionDao.updateSyncState(txn.id, deliveredState(txnEntity), orphanRow)
                                     syncQueueDao.delete(item)
                                     syncedCount++
                                     continue
@@ -2941,7 +2997,7 @@ class TransactionRepositoryImpl(
                         }
                         if (applyRes is Result.Success) {
                             val rowIndex = applyRes.data ?: txn.sheetRowIndex
-                            transactionDao.updateSyncState(txn.id, SyncState.SYNCED.name, rowIndex)
+                            transactionDao.updateSyncState(txn.id, deliveredState(txnEntity), rowIndex)
                             syncQueueDao.delete(item)
                             syncedCount++
                             deliveredMonths.add(java.time.YearMonth.from(Instant.ofEpochMilli(txn.timestamp).atZone(sheetTimeZone)))
@@ -4103,6 +4159,17 @@ class TransactionRepositoryImpl(
         )
     }
 
+    private fun deliveredState(entity: TransactionEntity): String =
+        if (entity.status.equals("Void", ignoreCase = true)) SyncState.VOID.name else SyncState.SYNCED.name
+
+    /** The first day of the month a tab such as "Dec26" holds, or null for any other text. */
+    private fun parseMonthTab(tab: String): java.time.LocalDate? =
+        if (!MONTH_TAB_PATTERN.matches(tab)) {
+            null
+        } else {
+            com.financeautomation.domain.usecase.CarriedCopies.homeMonth("[Carried from $tab]")?.minusMonths(1)
+        }
+
     private fun formatMonthTabName(timestamp: Long): String {
         val dateTime = Instant.ofEpochMilli(timestamp).atZone(sheetTimeZone)
         val formatter = DateTimeFormatter.ofPattern("MMMyy", Locale.US)
@@ -4115,6 +4182,8 @@ class TransactionRepositoryImpl(
         const val SQLITE_IN_CHUNK = 500
         /** Marks a queued expense that is copied to a new sheet exactly as saved, followed by its id. */
         const val RESTORE_ROW_PREFIX = "restore:"
+        /** Separates the id from the tab the row had in the replaced workbook. */
+        const val RESTORE_TAB_MARK = "|tab:"
         /** A bulk removal of more than this many rows (and over half the synced rows) is held back. */
         const val PRUNE_BRAKE_MIN_ROWS = 20
         const val MAX_SYNC_RETRIES: Int = 8

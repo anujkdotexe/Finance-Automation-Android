@@ -3,6 +3,8 @@ package com.financeautomation.data.repository
 import com.financeautomation.core.constants.SheetSchemaConstants
 import com.financeautomation.core.model.SyncState
 import com.financeautomation.core.utils.DateSerialUtils
+import com.financeautomation.data.local.entity.InflowEntity
+import com.financeautomation.data.local.entity.PayableEntity
 import com.financeautomation.data.local.entity.SyncQueueEntity
 import com.financeautomation.data.local.entity.TransactionEntity
 import com.financeautomation.data.remote.AccountingSyncExecutor
@@ -36,6 +38,9 @@ class RefillKeepsSettledDebtsTest {
     private val november = Instant.parse("2026-11-20T10:00:00Z").toEpochMilli()
 
     private val sheet = FakeSheetApplier(mutableListOf("Nov26", "Dec26", "Config", "Subscriptions", "Trips"))
+    private val oldSheet = FakeSheetApplier(mutableListOf("Nov26", "Dec26", "Config", "Subscriptions", "Trips"))
+    private val iDao = InMemoryInflowDao()
+    private val pDao = InMemoryPayableDao()
     private val qDao = InMemoryQueueDao()
     private val tDao = InMemoryTransactionDao()
     private val repo: TransactionRepositoryImpl
@@ -45,7 +50,10 @@ class RefillKeepsSettledDebtsTest {
             override fun getAccessToken(): String = "test_token"
             override fun refreshAccessToken(): String = "test_token"
         }
-        val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain -> sheet.serve(chain.request()) }).build()
+        val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            if (request.url.toString().contains("workbook_old")) oldSheet.serve(request) else sheet.serve(request)
+        }).build()
         val preferences = mutableMapOf<String, String?>()
 
         @Suppress("UNCHECKED_CAST")
@@ -67,12 +75,11 @@ class RefillKeepsSettledDebtsTest {
 
         val sheets = GoogleSheetsClient(http, tokens)
         val lDao = InMemoryLineageDao()
-        val pDao = InMemoryPayableDao()
         repo = TransactionRepositoryImpl(
             transactionDao = tDao,
             syncQueueDao = qDao,
             payableDao = pDao,
-            inflowDao = InMemoryInflowDao(),
+            inflowDao = iDao,
             lineageDao = lDao,
             googleSheetsClient = sheets,
             preferencesRepository = prefs,
@@ -83,6 +90,7 @@ class RefillKeepsSettledDebtsTest {
                 lineageDao = lDao,
                 transactionDao = tDao,
                 payableDao = pDao,
+                inflowDao = iDao,
                 previousWorkbookIdProvider = { null },
                 nextWorkbookIdProvider = { null },
                 clock = { now }
@@ -116,6 +124,9 @@ class RefillKeepsSettledDebtsTest {
     )
 
     private fun column(letters: String): Int = SheetSchemaConstants.columnIndex(letters) + 1
+
+    private fun rowWith(idColumn: String, id: String): Map<Int, Any?> =
+        sheet.grid.values.flatMap { it.values }.single { it[column(idColumn)] == id }
 
     /** The tab, owed amount and status of the one row with [id]. */
     private fun written(id: String): Triple<String, Double, String> {
@@ -154,6 +165,58 @@ class RefillKeepsSettledDebtsTest {
 
         assertEquals(Triple("Nov26", 400.0, "Carried Fwd"), written("txn_origin"))
         assertEquals(Triple("Dec26", 400.0, "Pending"), written("txn_carried_copy"))
+    }
+
+    @Test
+    fun voidedRowsThatWereOnTheOldSheetAreCopied() = runBlocking {
+        saved("txn_void", "[Void] Metro", total = 0.0, share = 0.0, owed = 0.0, status = "Void")
+        iDao.insert(
+            InflowEntity(
+                id = "inflow_void", timestamp = november, amount = 50.0, account = "Cash",
+                inflowType = "Income", source = "Shop", note = "Cashback", status = "VOID"
+            )
+        )
+        pDao.upsert(
+            PayableEntity(
+                uuid = "pay_void", dateIncurredSerial = DateSerialUtils.toDateSerial(november), timeSerial = 0.5,
+                paidBy = "Riya", whatFor = "[Void] Tickets", amountIOwe = 0.0, dateRepaidSerial = null,
+                repaymentStatus = "Void", tabName = "Nov26", sheetRowIndex = 4
+            )
+        )
+
+        refill()
+
+        assertEquals(Triple("Nov26", 0.0, "Void"), written("txn_void"))
+        assertEquals(SyncState.VOID.name, tDao.getById("txn_void")!!.syncState)
+        val inflow = rowWith(SheetSchemaConstants.COL_LETTER_INFLOW_UUID, "inflow_void")
+        assertEquals("[Void] Cashback", inflow[column(SheetSchemaConstants.COL_LETTER_INFLOW_REASON)])
+        assertEquals(0.0, inflow[column(SheetSchemaConstants.COL_LETTER_INFLOW_AMOUNT)].toString().toDouble(), 0.001)
+        assertEquals("[Void] Tickets", rowWith(SheetSchemaConstants.COL_LETTER_PAYABLE_UUID, "pay_void")[column("Z")])
+    }
+
+    @Test
+    fun aVoidThatNeverReachedASheetIsNotCopied() = runBlocking {
+        saved("txn_never", "[Void] Draft", 0.0, 0.0, 0.0, "Void", synced = false)
+
+        refill()
+
+        val ids = sheet.grid.values.flatMap { rows -> rows.values.mapNotNull { it[column("AD")] } }
+        assertEquals(emptyList<Any>(), ids.filter { it == "txn_never" })
+    }
+
+    @Test
+    fun aCopyGoesBackToTheTabItHadInTheOldSheet() = runBlocking {
+        // The carry skipped December: the open copy of a November debt sits in January's tab of the old sheet
+        saved("txn_skipped", "[Carried from Oct26] Rent", 400.0, 0.0, 400.0, "Pending")
+        oldSheet.setCell("Dec26", 4, column("D"), "[Carried from Oct26] Rent")
+        oldSheet.setCell("Dec26", 4, column("A"), DateSerialUtils.toDateSerial(november))
+        oldSheet.setCell("Dec26", 4, column("G"), 400.0)
+        oldSheet.setCell("Dec26", 4, column("AD"), "txn_skipped")
+
+        repo.requeueYearForNewWorkbook(2026, "workbook_old")
+        repeat(3) { repo.syncPendingTransactions(userInitiated = true) }
+
+        assertEquals(Triple("Dec26", 400.0, "Pending"), written("txn_skipped"))
     }
 
     @Test
