@@ -173,7 +173,7 @@ class SyncDecisionTest {
         assertTrue("Transient 403 must report Result.Error for retry", transientRes is Result.Error)
         val transientItem = hTransient.qDao.queue.values.single { it.transactionId == transientTxnId }
         assertEquals("Queue item must remain in STATUS_PENDING for retry", SyncQueueEntity.STATUS_PENDING, transientItem.status)
-        assertEquals("Transient 403 increments retry count by 1", 1, transientItem.retryCount)
+        assertEquals("A rate limit 403 is a pause and uses up no attempt", 0, transientItem.retryCount)
         assertNotEquals("Transient 403 must NOT be marked permanent failure (999)", 999, transientItem.retryCount)
 
         // Part B: Permanent 403 (forbidden) is surfaced with retryCount = 999
