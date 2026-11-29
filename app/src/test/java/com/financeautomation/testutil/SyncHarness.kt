@@ -32,6 +32,8 @@ class SyncHarness(
     val gate = com.financeautomation.data.remote.SheetsReadGate { now }
     /** Drive modified time returned to the repository; null means the provider is not installed. */
     var modifiedTime: String? = null
+    /** When set, the Drive check fails with this instead. */
+    var modifiedTimeFailure: Throwable? = null
     val server = ScriptedSheetsServer(tabs, gate)
     val sheets = server.client()
     var syncRequests = 0
@@ -91,7 +93,7 @@ class SyncHarness(
         onTriggerSync = { syncRequests++ },
         ioDispatcher = Dispatchers.Unconfined,
         readGate = gate,
-        modifiedTimeProvider = { _ -> modifiedTime?.let { com.financeautomation.core.model.Result.Success<String?>(it) } ?: com.financeautomation.core.model.Result.Success<String?>(null) },
+        modifiedTimeProvider = { _ -> modifiedTimeFailure?.let { com.financeautomation.core.model.Result.Error(it) } ?: modifiedTime?.let { com.financeautomation.core.model.Result.Success<String?>(it) } ?: com.financeautomation.core.model.Result.Success<String?>(null) },
         clock = { now },
         subscriptionCycleDao = cycleDao
     )

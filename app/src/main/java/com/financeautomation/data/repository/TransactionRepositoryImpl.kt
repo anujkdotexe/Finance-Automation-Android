@@ -3159,7 +3159,21 @@ class TransactionRepositoryImpl(
         val provider = modifiedTimeProvider
         var modified: String? = null
         if (provider != null) {
-            modified = (provider(id) as? Result.Success)?.data
+            val checked = provider(id)
+            if (checked is Result.Error && checked.exception is com.financeautomation.data.remote.SheetNotFoundException) {
+                // Binned or deleted. Forgetting today's check makes the next sync find or create the workbook,
+                // and the refill that follows copies everything this device holds, including what was just sent
+                val year = Instant.ofEpochMilli(clock()).atZone(sheetTimeZone).year
+                preferencesRepository?.setPreference(
+                    com.financeautomation.domain.repository.PreferencesRepository.keyLastWorkbookVerifiedDate(year),
+                    null,
+                    isDirty = false
+                )
+                Diagnostics.record("WorkbookRecovery", "WORKBOOK_GONE")
+                requestSync()
+                return null
+            }
+            modified = (checked as? Result.Success)?.data
             val unchanged = modified != null && modified == lastSeenModified[id]
             if (unchanged && !queueHadWork && !force) return null
         }
