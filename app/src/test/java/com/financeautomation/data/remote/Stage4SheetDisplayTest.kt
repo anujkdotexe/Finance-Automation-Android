@@ -49,7 +49,8 @@ class Stage4SheetDisplayTest {
         assertNotNull("Expected inflow append", inflowAppend)
         // Column U is at index 7 of inflowCells (Linked Debit Row)
         val linkedDebitCell = inflowAppend!!.cells[7].toString()
-        assertEquals("Column U must be human-readable tab and row reference", "Nov26!Row5", linkedDebitCell)
+        // The owner reads this cell, so it names the expense and its day: a tab and row number looked like a formula
+        assertEquals("Dinner (14 Nov)", linkedDebitCell)
 
         // Verify resolveReference can parse both human-readable, decorated, and legacy UUID references
         val resolvedFromHuman = useCase.invoke(

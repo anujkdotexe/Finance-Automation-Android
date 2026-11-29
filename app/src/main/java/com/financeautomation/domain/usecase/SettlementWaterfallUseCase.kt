@@ -146,7 +146,11 @@ class SettlementWaterfallUseCase {
 
         // 4. Inflow credit row in Table 2
         val infUuid = "inf_" + UUID.randomUUID().toString().replace("-", "").take(12)
-        val linkedDebitRefs = settled.joinToString(", ") { "${it.tab}!Row${it.row}" }
+        // Read by people only. A tab and row number looked like a stray formula, so the expense is named instead.
+        val linkedDebitRefs = settled.joinToString("; ") { ref ->
+            val paidOff = allDebits.firstOrNull { it.tab == ref.tab && it.row == ref.row }
+            if (paidOff == null) "${ref.tab}!Row${ref.row}" else describeForLinkedCell(paidOff)
+        }
         val inflowCells = listOf(
             creditDateSerial,
             creditTimeSerial,
@@ -178,6 +182,15 @@ class SettlementWaterfallUseCase {
             unmatched = unmatched,
             message = msgBuilder.toString()
         )
+    }
+
+    private fun describeForLinkedCell(debit: LedgerDebit): String {
+        val name = CarriedCopies.stripPrefixes(debit.item).ifBlank { "Expense" }
+        val day = debit.dateSerial?.let {
+            com.financeautomation.core.utils.DateSerialUtils.fromDateSerial(it)
+                .format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.US))
+        }
+        return if (day == null) name else "$name ($day)"
     }
 
     /**
