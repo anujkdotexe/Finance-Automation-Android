@@ -42,6 +42,7 @@ class SettingsCustomizationCoordinator(
     private val categoryRepository: CategoryRepository?,
     private val tripTagRepository: TripTagRepository?,
     private val budgetRepository: com.financeautomation.domain.repository.BudgetRepository? = null,
+    private val subscriptionRepository: com.financeautomation.domain.repository.SubscriptionRepository? = null,
     private val scope: CoroutineScope,
     private val uiState: MutableStateFlow<SettingsUiState>,
     private val ioDispatcher: CoroutineDispatcher
@@ -397,10 +398,6 @@ class SettingsCustomizationCoordinator(
                 return@launch
             }
             peopleRepository.updateCompanionName(companionId, cleanName)
-            if (oldName != null && !oldName.equals(cleanName, ignoreCase = true)) {
-                transactionRepository?.updateCompanionName(oldName, cleanName)
-                resolvePayableDao()?.updatePaidByName(oldName, cleanName)
-            }
             uiState.update { it.copy(userMessage = UiText.res(R.string.settings_msg_renamed_companion, cleanName)) }
         }
     }
@@ -469,6 +466,9 @@ class SettingsCustomizationCoordinator(
             if (!oldName.equals(cleanName, ignoreCase = true)) {
                 transactionRepository?.updateCategoryName(oldName, cleanName)
                 budgetRepository?.renameCategory(oldName, cleanName)
+                subscriptionRepository?.getActiveSubscriptions()
+                    ?.filter { it.category.equals(oldName, ignoreCase = true) }
+                    ?.forEach { subscriptionRepository.upsertSubscription(it.copy(category = cleanName)) }
             }
             uiState.update { it.copy(userMessage = UiText.res(R.string.settings_msg_renamed_category, cleanName)) }
         }

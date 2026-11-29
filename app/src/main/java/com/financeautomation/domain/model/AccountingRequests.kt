@@ -77,7 +77,9 @@ data class LogRepaymentRequest(
     val explicitRef: String? = null,
     val timestamp: Long = System.currentTimeMillis(),
     val account: String? = null,
-    val note: String? = null
+    val note: String? = null,
+    /** What was left over after the open debts this phone knew; null on items of older builds. */
+    val unapplied: Double? = null
 )
 
 /**

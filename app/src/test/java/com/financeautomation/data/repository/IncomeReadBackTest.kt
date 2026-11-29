@@ -114,6 +114,30 @@ class IncomeReadBackTest {
     }
 
     @Test
+    fun aPaybackCopiedToAReplacementWorkbookStillCannotBeVoidedAfterAReinstall() = runBlocking {
+        val at = now - 7_200_000L
+        listOf<Any?>(
+            DateSerialUtils.toDateSerial(at), DateSerialUtils.toTimeSerial(at), "Cash", "T Dinner", "", "Food & Drink",
+            200.0, "Asha", 100.0, 100.0, "Pending"
+        ).forEachIndexed { index, value -> sheet.setCell(tab, 4, index + 1, value) }
+        sheet.setCell(tab, 4, 30, "txn_dinner")
+        val old = Phone()
+        val id = old.income("Asha", 100.0, "Settlement")
+        old.send()
+        // The replacement workbook starts with no rows
+        sheet.grid.getValue(tab).keys.filter { it >= 4 }.forEach { sheet.grid.getValue(tab).remove(it) }
+        old.repo.requeueYearForNewWorkbook(2026)
+        old.send()
+
+        val new = Phone()
+        new.readAll()
+
+        assertTrue("the payback was copied", id in new.inflows.storage.keys)
+        val result = new.repo.voidTransaction(id)
+        assertTrue("void must be refused: $result", result is Result.Error)
+    }
+
+    @Test
     fun voidedIncomeStaysAway() = runBlocking {
         val old = Phone()
         val id = old.income("T Store", 50.0, "Refund")
