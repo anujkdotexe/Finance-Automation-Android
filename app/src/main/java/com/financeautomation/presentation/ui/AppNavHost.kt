@@ -269,6 +269,7 @@ fun AppNavHost(
     val settingsState by settingsViewModel.uiState.collectAsState()
     val dashboardState by dashboardViewModel.uiState.collectAsState()
     val reviewInboxState by reviewInboxViewModel.uiState.collectAsState()
+    val subscriptionsDue by reviewInboxViewModel.subscriptionsDue.collectAsState()
 
     val isRootBottomBarRoute = baseRoute == AppRoutes.DASHBOARD || baseRoute == AppRoutes.NEEDS_REVIEW
     val showAvatarMenu = baseRoute == AppRoutes.DASHBOARD ||
@@ -595,9 +596,10 @@ fun AppNavHost(
                                     )
                                 },
                                 icon = {
-                                    val reviewBadgeCount = maxOf(
-                                        reviewInboxState.totalCount,
-                                        dashboardState.needsReviewTotal
+                                    val reviewBadgeCount = com.financeautomation.presentation.screens.reviewTotal(
+                                        inboxCount = reviewInboxState.totalCount,
+                                        dashboardCount = dashboardState.needsReviewTotal,
+                                        subscriptionsDue = subscriptionsDue.size
                                     )
                                     if (reviewBadgeCount > 0) {
                                         BadgedBox(badge = {
@@ -659,6 +661,8 @@ fun AppNavHost(
                     composable(AppRoutes.DASHBOARD) {
                         DashboardScreen(
                             viewModel = dashboardViewModel,
+                            inboxReviewCount = reviewInboxState.totalCount,
+                            subscriptionsDueCount = subscriptionsDue.size,
                             onNavigateToReview = { navController.goToNeedsReview() },
                             onNavigateToTransactions = { monthOffset, category, type ->
                                 navController.navigateTop(transactionsRoute(monthOffset, category, type))
