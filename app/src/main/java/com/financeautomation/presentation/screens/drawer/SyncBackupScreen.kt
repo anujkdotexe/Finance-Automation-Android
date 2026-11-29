@@ -628,7 +628,7 @@ fun SyncBackupScreen(
                 OutlinedButton(
                     onClick = viewModel::onCheckAllMonths,
                     enabled = !state.isCheckingAllMonths && !state.isSyncing,
-                    shape = FinanceTheme.shapes.medium,
+                    shape = FinanceShapes.pill,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = FinanceTheme.spacing.m)

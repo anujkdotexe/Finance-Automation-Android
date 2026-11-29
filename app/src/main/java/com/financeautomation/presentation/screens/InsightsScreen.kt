@@ -1,5 +1,7 @@
 package com.financeautomation.presentation.screens
 
+import com.financeautomation.presentation.theme.categoryDotColor
+import com.financeautomation.presentation.theme.CategoryColorTokens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -167,6 +169,30 @@ internal fun sliceColor(
     }
 }
 
+/**
+ * One colour for each slice. A category keeps its own colour unless an earlier slice already has it, which happens
+ * when several categories were saved with the same one; it then takes the colour its name stands for, or the next
+ * colour nothing uses.
+ */
+internal fun sliceColors(
+    palette: List<Color>,
+    slices: List<InsightsSlice>,
+    categories: List<Category> = emptyList(),
+    isDark: Boolean = false
+): List<Color> {
+    val used = mutableSetOf<Color>()
+    return slices.mapIndexed { index, slice ->
+        val choices = sequence {
+            yield(sliceColor(palette, index, slice, categories, isDark))
+            yield(categoryDotColor(slice.category, isDark))
+            yieldAll(CategoryColorTokens.ALL.map { if (isDark) it.dark else it.light })
+        }
+        val picked = choices.firstOrNull { it !in used } ?: sliceColor(palette, index, slice, categories, isDark)
+        used.add(picked)
+        picked
+    }
+}
+
 @Composable
 private fun DonutChart(
     slices: List<InsightsSlice>,
@@ -179,7 +205,7 @@ private fun DonutChart(
     val summary = pluralStringResource(R.plurals.insights_donut_cd, slices.size, formatRupees(total), slices.size)
     val track = FinanceTheme.colors.surfaceContainerHigh
     val isDark = isAppInDarkTheme()
-    val colors = slices.mapIndexed { i, s -> sliceColor(palette, i, s, categories, isDark) }
+    val colors = sliceColors(palette, slices, categories, isDark)
     Box(
         modifier = modifier
             .size(FinanceTheme.sizes.emptyStateIllustration * 2)
@@ -290,7 +316,7 @@ private fun Legend(
                     modifier = Modifier
                         .size(FinanceTheme.spacing.compact)
                         .clip(CircleShape)
-                        .background(sliceColor(palette, index, slice, categories, isDark))
+                        .background(sliceColors(palette, slices, categories, isDark)[index])
                 )
                 Text(
                     text = if (slice.isOther) stringResource(R.string.insights_other) else slice.category,

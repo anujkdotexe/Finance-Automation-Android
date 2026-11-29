@@ -285,13 +285,17 @@ fun AppNavHost(
         label = "fab_rotate"
     )
 
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+
     BackHandler(enabled = isSpeedDialOpen) {
         isSpeedDialOpen = false
     }
 
     val speedDialActions = listOf(
         SpeedDialItem(stringResource(R.string.speed_dial_expense), Icons.AutoMirrored.Rounded.ReceiptLong, "EXPENSE"),
-        SpeedDialItem(stringResource(R.string.speed_dial_friend_settled), Icons.Rounded.CheckCircle, "INCOME"),
+        SpeedDialItem(stringResource(R.string.speed_dial_friend_settled), Icons.Rounded.CheckCircle, "FRIEND_SETTLED"),
         SpeedDialItem(stringResource(R.string.speed_dial_friend_paid), Icons.Rounded.People, "FRIEND_PAID"),
         SpeedDialItem(stringResource(R.string.speed_dial_repaid_friend), Icons.Rounded.Payments, "REPAID"),
         SpeedDialItem(stringResource(R.string.speed_dial_trip_mode), Icons.Rounded.FlightTakeoff, "TRIP"),
@@ -939,7 +943,7 @@ fun AppNavHost(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = FinanceAlphas.scrim))
+                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = FinanceAlphas.menuScrim))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null

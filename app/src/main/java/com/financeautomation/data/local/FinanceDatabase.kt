@@ -302,7 +302,8 @@ abstract class FinanceDatabase : RoomDatabase() {
                         isDefault = true,
                         isExcludedFromLivingBurn = isSavings,
                         isArchived = false,
-                        displayOrder = index
+                        displayOrder = index,
+                        iconName = CategoryConstants.defaultColorName(name)
                     )
                 }
                 categoryDao.insertAll(defaults)
