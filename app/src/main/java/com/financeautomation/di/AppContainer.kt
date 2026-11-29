@@ -672,6 +672,7 @@ class DefaultAppContainer(
                 wm.cancelUniqueWork(com.financeautomation.service.worker.SyncTransactionsWorker.WORK_NAME_EXPEDITED)
                 wm.cancelUniqueWork(com.financeautomation.service.worker.SyncTransactionsWorker.WORK_NAME_PERIODIC)
                 wm.cancelUniqueWork(com.financeautomation.service.worker.MonthlyRolloverWorker.WORK_NAME)
+                wm.cancelUniqueWork(com.financeautomation.service.worker.MonthlyRolloverWorker.WORK_NAME_ONCE)
                 wm.cancelUniqueWork(com.financeautomation.service.worker.SubscriptionReminderWorker.WORK_NAME)
                 wm.cancelUniqueWork(com.financeautomation.service.worker.SubscriptionReminderWorker.WORK_NAME_ONCE)
             },

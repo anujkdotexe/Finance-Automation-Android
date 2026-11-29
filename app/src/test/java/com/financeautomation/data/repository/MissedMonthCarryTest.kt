@@ -336,6 +336,18 @@ class MissedMonthCarryTest {
     }
 
     @Test
+    fun theRunRightAfterSetUpOnABrandNewWorkbookLeavesNothingWaiting() = runBlocking {
+        // The first run after a clean install: one month tab, no earlier month and no workbook for last year
+        val sheet = FakeSheetApplier(mutableListOf("Nov26", "Config", "Subscriptions", "Trips"))
+        val h = Harness(at(2026, 11, 29), mapOf(2026 to sheet))
+
+        h.runWorker()
+
+        assertTrue("nothing waits: ${h.qDao.queue.values.map { it.status to it.lastErrorDetail }}", h.qDao.queue.isEmpty())
+        assertEquals("2026-11", h.preferences[PreferencesRepository.KEY_CARRY_DONE_MONTH])
+    }
+
+    @Test
     fun aFailedCarryDoesNotCountAsDone() = runBlocking {
         val sheet = FakeSheetApplier(mutableListOf("Oct26", "Nov26"))
         sheet.seedDebit("Oct26", 4, "txn_oct", "Dinner", 500.0)
