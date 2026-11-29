@@ -203,6 +203,8 @@ class ModalBottomSheetActivity : ComponentActivity() {
                         openDebts = openDebts,
                         preselectedFriend = preselectedFriend,
                         incomePrefill = incomePrefill,
+                        startAsFriendSettlement = com.financeautomation.presentation.overlay.FlowAuthGate
+                            .startsAsFriendSettlement(intent.getStringExtra(EXTRA_FLOW)),
                         onPersonChanged = { person ->
                             lifecycleScope.launch(Dispatchers.IO) {
                                 val useCase = app.appContainer.getOpenDebtsForPersonUseCase

@@ -574,7 +574,7 @@ private fun CategoryItemCard(
                             style = FinanceTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
+                        if (isAlwaysLeftOutOfBurn(category.name)) Text(
                             text = stringResource(R.string.categories_always_excluded),
                             style = FinanceTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -602,7 +602,7 @@ private fun CategoryItemCard(
 
             // 4. Living Burn Switch
             Switch(
-                checked = if (isLocked) false else !category.isExcludedFromLivingBurn,
+                checked = !isAlwaysLeftOutOfBurn(category.name) && !category.isExcludedFromLivingBurn,
                 onCheckedChange = { if (!isLocked) onToggleBurn(it) },
                 enabled = !isLocked,
                 colors = SwitchDefaults.colors(

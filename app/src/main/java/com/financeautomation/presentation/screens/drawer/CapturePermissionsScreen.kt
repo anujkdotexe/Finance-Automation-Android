@@ -277,13 +277,13 @@ fun OemRowContent(
                 selected = oemFeedback == true,
                 onClick = { onOemFeedback(true) },
                 label = { Text(stringResource(R.string.action_yes)) },
-                shape = FinanceTheme.shapes.small
+                shape = FinanceShapes.pill
             )
             FilterChip(
                 selected = oemFeedback == false,
                 onClick = { onOemFeedback(false) },
                 label = { Text(stringResource(R.string.action_no)) },
-                shape = FinanceTheme.shapes.small
+                shape = FinanceShapes.pill
             )
         }
     }

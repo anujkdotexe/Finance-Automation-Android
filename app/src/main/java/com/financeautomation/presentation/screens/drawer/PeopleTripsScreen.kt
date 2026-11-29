@@ -1,5 +1,6 @@
 package com.financeautomation.presentation.screens.drawer
 
+import com.financeautomation.core.utils.formatRupeesAuto
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -409,8 +410,8 @@ private fun FriendItemRow(
     val isNegative = balance < -0.001
 
     val amountText = when {
-        isPositive -> formatRupees(balance, includeDecimals = true)
-        isNegative -> formatRupees(kotlin.math.abs(balance), includeDecimals = true)
+        isPositive -> formatRupeesAuto(balance)
+        isNegative -> formatRupeesAuto(kotlin.math.abs(balance))
         else -> "₹0.00"
     }
     val statusText = when {
@@ -756,7 +757,7 @@ private fun FriendDetailSheet(
             )
 
             // Current balance info
-            val balanceStr = formatRupees(kotlin.math.abs(companion.balance), includeDecimals = true)
+            val balanceStr = formatRupeesAuto(kotlin.math.abs(companion.balance))
             val balanceText = when {
                 companion.balance > 0.001 -> stringResource(R.string.people_owes_you_amount, balanceStr)
                 companion.balance < -0.001 -> stringResource(R.string.people_you_owe_amount, balanceStr)

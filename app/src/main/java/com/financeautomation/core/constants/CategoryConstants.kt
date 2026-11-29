@@ -18,6 +18,20 @@ object CategoryConstants {
     const val CATEGORY_OTHER: String = "Other"
     const val CATEGORY_REFUND: String = "Refund"
 
+    /** The colour a built in category starts with, so a new install does not show them all alike. */
+    fun defaultColorName(name: String): String = when (name.trim().lowercase()) {
+        "food & drink" -> "Amber"
+        "groceries" -> "Emerald"
+        "transit" -> "Sky"
+        "subscriptions" -> "Purple"
+        "shopping" -> "Rose"
+        "trip/travel" -> "Cyan"
+        "family" -> "Indigo"
+        "savings" -> "Lime"
+        "other", "transfer" -> "Slate"
+        else -> "Teal"
+    }
+
     val DEFAULT_CATEGORIES: List<String> = listOf(
         CATEGORY_FOOD_AND_DRINK,
         CATEGORY_GROCERIES,

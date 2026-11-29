@@ -99,6 +99,8 @@ object FinanceSizes {
 
 object FinanceAlphas {
     const val scrim: Float = 0.32f
+    /** Behind the add menu, whose labels sit straight on top of the screen. */
+    const val menuScrim: Float = 0.75f
     const val translucent: Float = 0.5f
     const val disabled: Float = 0.38f
 }

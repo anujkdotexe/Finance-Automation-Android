@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -88,13 +89,15 @@ fun rememberDebouncedTextState(
     onValueChanged: (String) -> Unit
 ): DebouncedTextState {
     val scope = rememberCoroutineScope()
+    // The state outlives rebuilds of the screen, so it must call whatever callback the screen has now
+    val currentOnValueChanged by rememberUpdatedState(onValueChanged)
     val state = remember {
         DebouncedTextState(
             initialText = value,
             debounceMs = debounceMs,
             coroutineScope = scope,
             cleanText = cleanText,
-            onValueChanged = onValueChanged
+            onValueChanged = { currentOnValueChanged(it) }
         )
     }
 
