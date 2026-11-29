@@ -69,7 +69,9 @@ fun DashboardScreen(
     onNavigateToBalances: () -> Unit = { onNavigateToSettlements("", true) },
     onNavigateToSync: () -> Unit = {},
     onNavigateToInsights: () -> Unit = {},
-    onAddExpense: () -> Unit = {}
+    onAddExpense: () -> Unit = {},
+    inboxReviewCount: Int = 0,
+    subscriptionsDueCount: Int = 0
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()
@@ -127,6 +129,8 @@ fun DashboardScreen(
                 onShowExact = ::showExactSnackbar,
                 onDismissHint = viewModel::dismissFirstRunHint,
                 onAddExpense = onAddExpense,
+                inboxReviewCount = inboxReviewCount,
+                subscriptionsDueCount = subscriptionsDueCount,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -150,7 +154,9 @@ fun DashboardContent(
     onShowExact: (String, Double) -> Unit,
     onDismissHint: () -> Unit = {},
     onAddExpense: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    inboxReviewCount: Int = 0,
+    subscriptionsDueCount: Int = 0
 ) {
     var showAllCategories by remember { mutableStateOf(false) }
 
@@ -256,7 +262,11 @@ fun DashboardContent(
             }
 
             // 4. Needs Review Calm Banner (only when count above zero)
-            val reviewCount = if (state.needsReviewTotal > 0) state.needsReviewTotal else state.needsReviewCount
+            val reviewCount = reviewTotal(
+                inboxCount = inboxReviewCount,
+                dashboardCount = if (state.needsReviewTotal > 0) state.needsReviewTotal else state.needsReviewCount,
+                subscriptionsDue = subscriptionsDueCount
+            )
             if (reviewCount > 0) {
                 item {
                     NeedsReviewBanner(
