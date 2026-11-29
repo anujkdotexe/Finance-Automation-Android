@@ -184,10 +184,9 @@ fun LinkButton(
     enabled: Boolean = true
 ) {
     val textColor = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-    Text(
-        text = text,
-        style = FinanceTheme.typography.titleSmall,
-        color = textColor,
+    // The label stays in the middle of its tap area, so a link lines up with the text beside it
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = modifier
             .clickable(
                 enabled = enabled,
@@ -197,7 +196,13 @@ fun LinkButton(
                 onClick = onClick
             )
             .padding(vertical = FinanceTheme.spacing.xs)
-    )
+    ) {
+        Text(
+            text = text,
+            style = FinanceTheme.typography.titleSmall,
+            color = textColor
+        )
+    }
 }
 
 const val MAX_BUTTON_PAIR_LABEL_LENGTH: Int = 14

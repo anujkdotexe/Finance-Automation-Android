@@ -46,7 +46,7 @@
         <item quantity="other">%d events recorded</item>
     </plurals>
     <string name="health_oem_configured">Configured on this device</string>
-    <string name="health_oem_open_settings">Open OEM settings</string>
+    <string name="health_oem_open_settings">Open phone settings</string>
     <string name="health_status_format">Status: %s</string>
     <string name="action_save">Save</string>
     <string name="action_cancel">Cancel</string>
@@ -126,7 +126,7 @@
     <string name="health_post_notifications_desc">Post interactive categorization alerts and synchronization status</string>
     <string name="health_battery_title">Battery optimization</string>
     <string name="health_battery_desc">Allow unrestricted background execution so transaction alerts are not missed</string>
-    <string name="health_oem_title">OEM background autostart</string>
+    <string name="health_oem_title">Background autostart</string>
     <string name="health_oem_desc">Configure vendor-specific background management and autostart policies</string>
     <string name="health_google_title">Google account &amp; ledger</string>
     <string name="health_google_desc">Connect Google Drive and verify Master Ledger workbook for the current year</string>
@@ -332,7 +332,10 @@
     <string name="accounts_section_title">All accounts</string>
     <string name="accounts_section_subtitle">Connected accounts for automatic expense tracking</string>
     <string name="accounts_badge_default">Default</string>
-    <string name="accounts_tx_count">%1$d transactions this month</string>
+    <plurals name="accounts_tx_count">
+        <item quantity="one">%1$d transaction this month</item>
+        <item quantity="other">%1$d transactions this month</item>
+    </plurals>
     <string name="accounts_empty_title">No connected accounts</string>
     <string name="dialog_add_account_title">Add account</string>
     <string name="dialog_add_account_name">Account name</string>

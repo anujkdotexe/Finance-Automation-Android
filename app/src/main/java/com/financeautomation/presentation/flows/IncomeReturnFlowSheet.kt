@@ -87,6 +87,7 @@ fun IncomeReturnFlowSheet(
     openDebts: List<OpenDebtItem>,
     preselectedFriend: String? = null,
     prefill: IncomePrefill? = null,
+    startAsFriendSettlement: Boolean = false,
     onPersonChanged: (String) -> Unit,
     onBack: () -> Unit,
     onDismiss: () -> Unit,
@@ -114,7 +115,9 @@ fun IncomeReturnFlowSheet(
     }
 
     val inflowOptions = remember { InflowOption.values().toList() }
-    var selectedOption by rememberSaveable { mutableStateOf(InflowOption.INCOME) }
+    var selectedOption by rememberSaveable {
+        mutableStateOf(if (startAsFriendSettlement) InflowOption.FRIEND_SETTLEMENT else InflowOption.INCOME)
+    }
 
     var settlerName by remember(preselectedFriend, prefill?.captureId) {
         mutableStateOf(preselectedFriend ?: prefill?.sender.orEmpty())

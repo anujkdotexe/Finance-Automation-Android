@@ -68,6 +68,7 @@ fun OverlayContentHost(
     openDebts: List<OpenDebtItem>,
     preselectedFriend: String? = null,
     incomePrefill: com.financeautomation.presentation.flows.IncomePrefill? = null,
+    startAsFriendSettlement: Boolean = false,
     onPersonChanged: (String) -> Unit = {},
     onConfirmExpense: () -> Unit,
     onConfirmIncome: (amount: Double, account: String, inflowType: String, settler: String, reason: String, explicitRefs: List<String>) -> Unit,
@@ -177,6 +178,7 @@ fun OverlayContentHost(
                         openDebts = openDebts,
                         preselectedFriend = preselectedFriend,
                         prefill = incomePrefill,
+                        startAsFriendSettlement = startAsFriendSettlement,
                         onPersonChanged = onPersonChanged,
                         onBack = {
                             if (openedFromMenu) currentScreen = OverlayFlowScreen.MENU else onDismiss()

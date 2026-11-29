@@ -1,5 +1,6 @@
 package com.financeautomation.presentation.screens.drawer
 
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -603,7 +604,7 @@ private fun AccountListItem(
             } else {
                 Text(
                     text = if (transactionCount > 0) {
-                        stringResource(R.string.accounts_tx_count, transactionCount)
+                        pluralStringResource(R.plurals.accounts_tx_count, transactionCount, transactionCount)
                     } else {
                         "Active account"
                     },
