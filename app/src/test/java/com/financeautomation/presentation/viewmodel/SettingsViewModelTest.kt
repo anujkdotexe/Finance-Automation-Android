@@ -1197,6 +1197,35 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun testRenameFriend_leavesOtherNamesThatContainTheirsAlone() = runBlocking<Unit> {
+        val harness = com.financeautomation.testutil.SyncHarness()
+        harness.tDao.insert(
+            com.financeautomation.data.local.entity.TransactionEntity.fromDomain(harness.expense("txn_r"))
+                .copy(companions = "Ramesh")
+        )
+        val friend = Companion(id = "comp_ram", name = "Ram", balance = 0.0)
+        val peopleRepo = FakePeopleRepo(listOf(friend))
+        val coordinator = SettingsCustomizationCoordinator(
+            preferencesRepository = FakePreferencesRepository(),
+            peopleRepository = peopleRepo,
+            transactionRepository = harness.repo,
+            payableDao = null,
+            payableDaoProvider = null,
+            accountRepository = null,
+            categoryRepository = null,
+            tripTagRepository = null,
+            scope = this,
+            uiState = MutableStateFlow(SettingsUiState(companions = listOf(friend))),
+            ioDispatcher = Dispatchers.Unconfined
+        )
+
+        coordinator.onRenameCompanion("comp_ram", "Raj")
+
+        assertEquals("comp_ram" to "Raj", peopleRepo.updatedName)
+        assertEquals("Ramesh", harness.tDao.getById("txn_r")!!.companions)
+    }
+
+    @Test
     fun testRenameFriend_isRefusedWhileSavedEntriesNameThem() = runBlocking<Unit> {
         val friend = Companion(id = "comp_charlie", name = "Charlie", balance = 0.0)
         val peopleRepo = FakePeopleRepo(listOf(friend))

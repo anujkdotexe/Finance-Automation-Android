@@ -30,7 +30,7 @@ class SubscriptionPaidCategoryTest {
 
     @Test
     fun thePaymentsAreCountedUnderTheSubscriptionsOwnCategory() {
-        assertEquals(List(4) { "Health" }, countedCategories("Health"))
+        assertEquals(List(4) { "Health, Subscriptions" }, countedCategories("Health"))
     }
 
     @Test
@@ -41,6 +41,6 @@ class SubscriptionPaidCategoryTest {
 
     @Test
     fun aQuoteInACategoryNameCannotBreakTheFormula() {
-        assertEquals(List(4) { "My \"\"fun\"\" money" }, countedCategories("My \"fun\" money"))
+        assertEquals(List(4) { "My \"\"fun\"\" money, Subscriptions" }, countedCategories("My \"fun\" money"))
     }
 }

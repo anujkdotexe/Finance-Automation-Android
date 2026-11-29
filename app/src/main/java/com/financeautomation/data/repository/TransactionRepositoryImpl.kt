@@ -1275,8 +1275,12 @@ class TransactionRepositoryImpl(
         }.toMap()
     }
 
+    /** Counts workbook replacements, so a sync run can tell that the queue it read is out of date. */
+    private var workbookRefills = 0
+
     override suspend fun requeueYearForNewWorkbook(year: Int, previousWorkbookId: String?) = withContext(ioDispatcher) {
         withSyncLock {
+            workbookRefills++
             Diagnostics.record("WorkbookRecovery", "WORKBOOK_REPLACED")
 
             val zone = ZoneId.of("Asia/Kolkata")
@@ -1308,7 +1312,6 @@ class TransactionRepositoryImpl(
             // before the void. One queued by an old build does not say how that was, and is dropped as before
             val waitingVoids = waitingVoids()
             val waitingIds = qDao.getActiveTransactionIds().toSet()
-            val debtsOfWaitingVoids = waitingVoids.values.mapNotNull { it.second.prior?.debtId }.toSet()
             val voidedOnSheet = tDao.getTransactionsFlow().first().filter {
                 it.id !in waitingIds &&
                 it.status.equals("Void", ignoreCase = true) && it.sheetRowIndex != null &&
@@ -1335,7 +1338,6 @@ class TransactionRepositoryImpl(
                 .distinctBy { it.id }
                 .sortedBy { it.timestamp }
             val voidPayables = pDao?.getAll().orEmpty().filter {
-                it.uuid !in debtsOfWaitingVoids &&
                 it.repaymentStatus.equals("Void", ignoreCase = true) &&
                     (it.dateIncurredSerial?.let { day -> day >= startSerial && day < endSerial }
                         ?: (it.updatedAt >= startMillis && it.updatedAt < endMillis))
@@ -1357,6 +1359,24 @@ class TransactionRepositoryImpl(
                     }
                     // The waiting voids go back; they keep their time, so the copied rows are sent before them
                     waitingVoids.filterKeys { it in allTxnIdsToDelete }.values.forEach { qDao.insert(it.first) }
+                }
+
+                // The copied debts already show every waiting repayment of this year. One that also had money left
+                // over cannot be split safely, so it is held for the owner instead of being applied twice
+                for (waiting in qDao.getAllPending()) {
+                    if (waiting.operationType != SyncQueueEntity.OP_LOG_REPAYMENT || waiting.planJson != null) continue
+                    val request = AccountingRequestJsonAdapter.repaymentRequestFromJson(waiting.payloadJson)
+                    if (Instant.ofEpochMilli(request.timestamp).atZone(zone).year != year) continue
+                    val left = request.unapplied
+                    if (left != null && left <= com.financeautomation.domain.utils.Tolerances.MONEY_LEFT) {
+                        qDao.deleteById(waiting.id)
+                    } else {
+                        qDao.setStatusError(
+                            waiting.id, SyncQueueEntity.STATUS_FAILED, waiting.retryCount, SyncErrorKind.PARTLY_SENT.name,
+                            "The new sheet already shows what this repayment paid off. Check the sheet, then discard " +
+                                "this item and enter only what is missing."
+                        )
+                    }
                 }
 
                 val currentPending = qDao.getAllPending()
@@ -1732,7 +1752,8 @@ class TransactionRepositoryImpl(
                 explicitRef = explicitRef,
                 timestamp = timestamp,
                 account = account,
-                note = note
+                note = note,
+                unapplied = remainingRepayment
             )
             val queueItem = SyncQueueEntity(
                 transactionId = reqId,
@@ -1971,7 +1992,8 @@ class TransactionRepositoryImpl(
 
             val hasPendingStandardInsert = existing.sheetRowIndex == null &&
                 allQueued.any {
-                    it.transactionId == id && it.operationType == SyncQueueEntity.OP_INSERT && it.planJson == null
+                    it.transactionId == id && it.operationType == SyncQueueEntity.OP_INSERT && it.planJson == null &&
+                        !isCopyForNewWorkbook(it)
                 }
             val hasPendingFriendPaidInsert = existing.sheetRowIndex == null &&
                 queuedPayable != null && queuedPayable.planJson == null
@@ -2265,7 +2287,11 @@ class TransactionRepositoryImpl(
                 }
                 // Requests such as a credit have no local transaction row; only rows that exist need their state set
                 if (resolveTransactionDao().getById(item.transactionId) != null || resolveInflowDao()?.getById(item.transactionId) != null) {
-                    discardLocalOnly(item.transactionId, voidIt = item.operationType == SyncQueueEntity.OP_INSERT)
+                    // Giving up on a copy of an old row does not make the expense untrue
+                    discardLocalOnly(
+                        item.transactionId,
+                        voidIt = item.operationType == SyncQueueEntity.OP_INSERT && !isCopyForNewWorkbook(item)
+                    )
                 }
                 if (item.operationType == SyncQueueEntity.OP_LOG_PAYABLE) discardUndeliveredFriendPaid(item)
                 Result.Success(Unit)
@@ -2511,9 +2537,12 @@ class TransactionRepositoryImpl(
             val deliveredMonths = mutableSetOf<java.time.YearMonth>()
             val failedIds = st.failedIds
 
+            val refillsAtStart = workbookRefills
             val (restored, stopAfterRestore) = deliverRestoreRows(pendingItems, st, deliveredMonths)
             syncedCount += restored.size
-            val remaining = if (stopAfterRestore) emptyList() else pendingItems.filterNot { it.id in restored }
+            val replacedAlready = workbookRefills != refillsAtStart
+            if (replacedAlready) requestSync()
+            val remaining = if (stopAfterRestore || replacedAlready) emptyList() else pendingItems.filterNot { it.id in restored }
 
             for (item in remaining) {
                 // Items that touch a transaction whose earlier item just failed wait for the next run to keep their order
@@ -2639,6 +2668,10 @@ class TransactionRepositoryImpl(
                     } else {
                         preferencesRepository.getSpreadsheetIdForYearSync(opYear)
                     }
+                    if (workbookRefills != refillsAtStart) {
+                        requestSync()
+                        break
+                    }
 
                     if (spreadsheetId.isNullOrBlank()) {
                         handleItemTransportFailure(item)
@@ -2717,7 +2750,9 @@ class TransactionRepositoryImpl(
                         SyncQueueEntity.OP_LOG_REPAYMENT -> executor.executeLogRepayment(item, spreadsheetId, opTabName)
                         SyncQueueEntity.OP_CARRY_FORWARD -> executor.executeCarryForward(item, spreadsheetId)
                         SyncQueueEntity.OP_YEAR_CLOSE -> executor.executeYearClose(item, spreadsheetId)
-                        SyncQueueEntity.OP_RESTORE_INFLOW -> executor.executeRestoreInflow(item, spreadsheetId, opTabName)
+                        SyncQueueEntity.OP_RESTORE_INFLOW -> executor.executeRestoreInflow(
+                            item, spreadsheetId, opTabName, hasSettledDebts(item.transactionId)
+                        )
                         SyncQueueEntity.OP_RESTORE_PAYABLE -> executor.executeRestorePayable(
                             item, spreadsheetId, opTabName, debtBeforeWaitingVoid(item.transactionId)
                         )
@@ -2830,6 +2865,10 @@ class TransactionRepositoryImpl(
                     }
                 } else {
                     preferencesRepository.getSpreadsheetIdForYearSync(year)
+                }
+                if (workbookRefills != refillsAtStart) {
+                    requestSync()
+                    break
                 }
 
                 if (spreadsheetId.isNullOrBlank()) {
@@ -3899,6 +3938,17 @@ class TransactionRepositoryImpl(
         val queued = qDao.getAllQueueFlow().first().filter { it.transactionId == entryId }
         val inserts = queued.filter { it.operationType == SyncQueueEntity.OP_INSERT }
         if (inserts.any { it.planJson == null }) return
+        // Voiding an expense that was never sent drops its insert, so undoing that void has to send it after all
+        if (before != null && before.sheetRowIndex == null && inserts.isEmpty() &&
+            before.status.equals(TransactionStatus.VOID.value, ignoreCase = true) &&
+            !after.status.equals(TransactionStatus.VOID.value, ignoreCase = true) &&
+            queued.none { it.operationType == SyncQueueEntity.OP_VOID }
+        ) {
+            qDao.insert(
+                SyncQueueEntity(transactionId = entryId, operationType = SyncQueueEntity.OP_INSERT, payloadJson = entryId)
+            )
+            return
+        }
 
         val updates = queued.filter { it.operationType == SyncQueueEntity.OP_UPDATE }
         val waiting = updates.filterNot { isRefusedEdit(it) }
@@ -3931,6 +3981,12 @@ class TransactionRepositoryImpl(
             SyncQueueEntity(transactionId = entryId, operationType = SyncQueueEntity.OP_UPDATE, payloadJson = payload)
         )
     }
+
+    private suspend fun hasSettledDebts(inflowId: String): Boolean =
+        preferencesRepository?.getPreference(SettledInflowMarker.key(inflowId)) == "1"
+
+    private fun isCopyForNewWorkbook(item: SyncQueueEntity): Boolean =
+        item.operationType == SyncQueueEntity.OP_INSERT && item.payloadJson.startsWith(RESTORE_ROW_PREFIX)
 
     private fun isRefusedEdit(item: SyncQueueEntity): Boolean =
         item.lastErrorKind == SyncErrorKind.EDIT_CARRIED.name ||
@@ -4342,7 +4398,7 @@ class TransactionRepositoryImpl(
             val year = Instant.ofEpochMilli(at).atZone(sheetTimeZone).year
             return year to RestoreRow(
                 item.id, formatMonthTabName(at), com.financeautomation.domain.model.TableType.INFLOW, inflow.id,
-                com.financeautomation.data.remote.restoreInflowCells(inflow)
+                com.financeautomation.data.remote.restoreInflowCells(inflow, hasSettledDebts(inflow.id))
             )
         }
         val debt = debtBeforeWaitingVoid(item.transactionId) ?: return null

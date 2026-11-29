@@ -178,6 +178,7 @@ object AccountingRequestJsonAdapter {
             put("timestamp", JsonPrimitive(req.timestamp))
             put("account", req.account?.let { JsonPrimitive(it) } ?: JsonNull)
             put("note", req.note?.let { JsonPrimitive(it) } ?: JsonNull)
+            req.unapplied?.let { put("unapplied", JsonPrimitive(it)) }
         }.toString()
     }
 
@@ -193,7 +194,8 @@ object AccountingRequestJsonAdapter {
             explicitRef = ref,
             timestamp = obj["timestamp"]?.jsonPrimitive?.longOrNull ?: System.currentTimeMillis(),
             account = account,
-            note = note
+            note = note,
+            unapplied = obj["unapplied"]?.jsonPrimitive?.doubleOrNull
         )
     }
 
