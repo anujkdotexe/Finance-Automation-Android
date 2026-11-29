@@ -23,6 +23,7 @@ object EntryIntentValidator {
         "EXPENSE",
         "INCOME",
         "INCOME_RETURN",
+        "FRIEND_SETTLED",
         "FRIEND_PAID",
         "REPAID",
         "REPAID_FRIEND",
