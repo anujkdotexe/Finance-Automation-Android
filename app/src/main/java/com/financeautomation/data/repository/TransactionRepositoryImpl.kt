@@ -2333,6 +2333,12 @@ class TransactionRepositoryImpl(
         else -> false
     }
 
+    private fun isServerFault(throwable: Throwable): Boolean = when (throwable) {
+        is com.financeautomation.data.remote.GoogleSheetsApiException -> throwable.statusCode in 500..599
+        is GoogleDriveApiException -> throwable.statusCode in 500..599
+        else -> false
+    }
+
     private fun isTransientNetworkFailure(throwable: Throwable?): Boolean = when (throwable) {
         is java.net.SocketTimeoutException,
         is java.net.UnknownHostException,
@@ -2519,7 +2525,9 @@ class TransactionRepositoryImpl(
                                     syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_PENDING, newRetries)
                                 }
                                 st.transportFailure = true
-                                break
+                                // Nothing waits on this update. A server fault on its tabs lets later entries go
+                                // on; no network or a rate limit stops the run, as they would fail too
+                                if (isServerFault(err)) continue else break
                             } else {
                                 syncQueueDao.setStatusAndRetryCount(item.id, SyncQueueEntity.STATUS_FAILED, MAX_SYNC_RETRIES)
                             }

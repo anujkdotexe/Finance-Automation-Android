@@ -128,6 +128,7 @@ class SubscriptionsColumnPIntegrationTest {
 
     private class RecordingSheetsClient : GoogleSheetsClient(okHttpClient = OkHttpClient()) {
         var failWrites = false
+        var writeError: Exception = java.io.IOException("Network unreachable")
         var lastWrittenNextDue: Map<String, Long?> = emptyMap()
         var lastWrittenRows: List<List<Any?>> = emptyList()
 
@@ -142,7 +143,7 @@ class SubscriptionsColumnPIntegrationTest {
             nextDueEpochDays: Map<String, Long?>
         ): Result<Unit> {
             if (failWrites) {
-                return Result.Error(java.io.IOException("Network unreachable"))
+                return Result.Error(writeError)
             }
             lastWrittenNextDue = nextDueEpochDays
             lastWrittenRows = subscriptions.mapIndexed { idx, sub ->
@@ -166,7 +167,8 @@ class SubscriptionsColumnPIntegrationTest {
 
     private class TestHarness(
         clock: Clock,
-        testScope: CoroutineScope
+        testScope: CoroutineScope,
+        debounceMs: Long = 0L
     ) {
         val subDao = InMemorySubDao()
         val cycleDao = InMemorySubCycleDao()
@@ -269,7 +271,7 @@ class SubscriptionsColumnPIntegrationTest {
             localGateway = dummyGateway,
             applicationScope = testScope,
             ioDispatcher = Dispatchers.Unconfined,
-            defaultDebounceMs = 0L // immediate for unit test execution
+            defaultDebounceMs = debounceMs
         )
 
         val txnRepo = TransactionRepositoryImpl(
@@ -392,6 +394,77 @@ class SubscriptionsColumnPIntegrationTest {
         assertEquals("Column P must advance to Dec 10 when payment is linked", expectedDec10Serial, colP)
     }
 
+    private fun monthly(id: String) = Subscription(
+        id = id,
+        name = "Plan",
+        amount = 100.0,
+        frequency = SubscriptionFrequency.MONTHLY,
+        anchorEpochDay = LocalDate.of(2026, 11, 5).toEpochDay(),
+        account = "Cash",
+        active = true
+    )
+
+    private suspend fun TestHarness.waitingPushes() =
+        qDao.getAllPending().filter { it.operationType == SyncQueueEntity.OP_CONFIG_PUSH }
+
+    @Test
+    fun aChangeIsQueuedAtOnce_notAfterTheDelay() = runBlocking {
+        val h = TestHarness(clock, testScope, debounceMs = 60_000L)
+
+        h.subRepo!!.upsertSubscription(monthly("sub_plan"))
+
+        assertEquals(1, h.waitingPushes().size)
+    }
+
+    @Test
+    fun aLaterChangeReplacesTheWaitingUpdate_soOneBeingSentCannotSwallowIt() = runBlocking {
+        val h = TestHarness(clock, testScope, debounceMs = 60_000L)
+        h.subRepo!!.upsertSubscription(monthly("sub_plan"))
+        val first = h.waitingPushes().single().id
+
+        h.subRepo!!.upsertSubscription(monthly("sub_other"))
+
+        val second = h.waitingPushes().single().id
+        org.junit.Assert.assertNotEquals(first, second)
+    }
+
+    private suspend fun TestHarness.pushFailingWithThenAnotherEntry(error: Exception): Boolean {
+        subRepo!!.upsertSubscription(monthly("sub_plan"))
+        sheets.failWrites = true
+        sheets.writeError = error
+        // Stands for any later entry: one whose expense is gone is dropped as soon as the queue reaches it
+        qDao.insert(
+            SyncQueueEntity(
+                transactionId = "txn_later",
+                operationType = SyncQueueEntity.OP_INSERT,
+                payloadJson = "txn_later",
+                status = SyncQueueEntity.STATUS_PENDING,
+                createdAt = Long.MAX_VALUE
+            )
+        )
+        sync()
+        return qDao.getAllPending().none { it.transactionId == "txn_later" }
+    }
+
+    @Test
+    fun aServerErrorOnTheSubscriptionsTabDoesNotHoldBackLaterEntries() = runBlocking {
+        val h = TestHarness(clock, testScope)
+
+        val reached = h.pushFailingWithThenAnotherEntry(GoogleSheetsApiException(503, "Server error"))
+
+        org.junit.Assert.assertTrue("the later entry was held back", reached)
+        assertEquals(1, h.waitingPushes().size)
+    }
+
+    @Test
+    fun aRateLimitStillPausesTheQueue() = runBlocking {
+        val h = TestHarness(clock, testScope)
+
+        val reached = h.pushFailingWithThenAnotherEntry(GoogleSheetsApiException(429, "Rate limit"))
+
+        org.junit.Assert.assertFalse("the queue must wait for the limit", reached)
+    }
+
     @Test
     fun dismiss_skipsDismissedCycleInNextDue() = runBlocking {
         val h = TestHarness(clock, testScope)
@@ -417,6 +490,9 @@ class SubscriptionsColumnPIntegrationTest {
                 updatedAt = clock.millis()
             )
         )
+
+        h.sync()
+        h.sheets.lastWrittenRows = emptyList()
 
         // User dismisses cycle (transitions to SKIPPED)
         h.subRepo!!.setCycleState("cyc_gym_nov", SubscriptionCycleState.SKIPPED)
