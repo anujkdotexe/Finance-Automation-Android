@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -151,7 +152,11 @@ fun TripDetailSheet(
             }
 
             Text(
-                text = stringResource(R.string.trip_detail_people_and_count, summary.peopleCount, summary.transactionCount),
+                text = stringResource(
+                    R.string.trip_detail_people_and_count,
+                    pluralStringResource(R.plurals.trip_detail_people, summary.peopleCount, summary.peopleCount),
+                    pluralStringResource(R.plurals.trip_detail_transactions, summary.transactionCount, summary.transactionCount)
+                ),
                 style = FinanceTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

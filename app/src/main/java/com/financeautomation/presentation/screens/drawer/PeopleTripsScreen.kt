@@ -242,7 +242,7 @@ fun PeopleTripsScreen(
                         TripCard(
                             tripName = trip.name,
                             isActive = isActive,
-                            statusText = if (isActive) stringResource(R.string.trip_active) else stringResource(R.string.trip_inactive),
+                            statusText = if (isActive) stringResource(R.string.trip_active) else stringResource(R.string.trip_ended),
                             peopleCount = summary.peopleCount,
                             totalSpend = formatRupees(summary.totalPaid),
                             costYou = formatRupees(summary.netExpenditure),

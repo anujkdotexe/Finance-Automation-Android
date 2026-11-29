@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -119,6 +120,7 @@ fun OverlayContentHost(
         onDismiss = onDismiss,
         modifier = modifier
             .fillMaxWidth()
+            .statusBarsPadding()
             .navigationBarsPadding()
             .displayCutoutPadding()
             .padding(horizontal = FinanceTheme.spacing.m, vertical = FinanceTheme.spacing.m)

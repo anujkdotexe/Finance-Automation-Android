@@ -64,7 +64,13 @@ class BudgetRepositoryImpl(
                 return@withContext Result.Success(Unit)
             }
             val dao = budgetDaoProvider()
-            dao.updateCategoryName(from, to, clock())
+            // The old name stays as a deleted row, so the sheet's budget for it is removed rather than read back
+            val old = dao.getAll().firstOrNull { it.category.equals(from, ignoreCase = true) }
+            if (old != null) {
+                val now = clock()
+                dao.upsert(old.copy(category = to, updatedAt = now, dirty = 1, deleted = 0))
+                dao.markDeleted(old.category, now)
+            }
             configSyncCoordinatorProvider?.invoke()?.schedulePush()
             Result.Success(Unit)
         } catch (e: Exception) {
