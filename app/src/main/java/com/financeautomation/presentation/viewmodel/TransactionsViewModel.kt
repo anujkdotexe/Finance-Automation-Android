@@ -560,7 +560,9 @@ class TransactionsViewModel(
         // The header and the day headers use ONE rule. Naming a category or the review rows shows those rows' real
         // amount (Savings are not burn, but the Savings list should not say 0); everything else counts the living
         // burn way. Unfiltered, the header also takes the month's refunds off, which the day headers cannot show.
-        val unfiltered = !searchAllMonths && filter == TransactionFilter() && query.isBlank()
+        // Showing voided rows narrows nothing, and they count for nothing, so the total stays the month's own
+        val narrowing = filter.copy(showVoid = false, status = filter.status.takeUnless { isOnlyVoid })
+        val unfiltered = !searchAllMonths && narrowing == TransactionFilter() && query.isBlank()
         val namedView = !filter.category.isNullOrBlank() || filter.status.equals("review", ignoreCase = true)
         val rule: (List<Transaction>) -> Double = if (namedView) {
             { rows -> com.financeautomation.domain.usecase.LivingBurn.sumOfShown(rows) }
