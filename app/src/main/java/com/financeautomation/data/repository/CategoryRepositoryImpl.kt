@@ -7,6 +7,7 @@ import com.financeautomation.data.remote.ConfigSyncCoordinator
 import com.financeautomation.domain.model.Category
 import com.financeautomation.domain.repository.CategoryRepository
 import com.financeautomation.domain.repository.ConfigSyncLocalGateway
+import com.financeautomation.domain.repository.recordRename
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -84,12 +85,21 @@ class CategoryRepositoryImpl(
     }
 
     override suspend fun insertCategory(category: Category): Unit = withContext(ioDispatcher) {
+        localGateway?.clearTombstone(com.financeautomation.core.constants.ConfigConstants.TYPE_CATEGORY, category.name)
         resolveDao().insert(CategoryEntity.fromDomain(category))
         configSyncCoordinator?.schedulePush()
     }
 
     override suspend fun updateCategory(category: Category): Unit = withContext(ioDispatcher) {
-        resolveDao().update(CategoryEntity.fromDomain(category))
+        val dao = resolveDao()
+        val before = dao.getById(category.id)?.name
+        if (before != null) {
+            localGateway?.recordRename(
+                com.financeautomation.core.constants.ConfigConstants.TYPE_CATEGORY, before, category.name,
+                System.currentTimeMillis()
+            )
+        }
+        dao.update(CategoryEntity.fromDomain(category))
         configSyncCoordinator?.schedulePush()
     }
 

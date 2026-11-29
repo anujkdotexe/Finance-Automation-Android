@@ -471,7 +471,6 @@
     <string name="friend_add_name_placeholder">e.g. Karan Malhotra</string>
     <string name="friend_add_name_helper">Used for splitting bills and tracking shared balances.</string>
     <string name="trip_active">Active</string>
-    <string name="trip_inactive">Inactive</string>
     <string name="trip_ended">Ended</string>
     <string name="trip_friend_owes">Owes %1$s</string>
     <string name="trip_friend_repaid">Repaid %1$s</string>
@@ -735,7 +734,15 @@
     <string name="trip_net_expenditure">Net expenditure</string>
     <string name="trip_detail_transactions">Transactions</string>
     <string name="trip_detail_empty">No transactions on this trip yet</string>
-    <string name="trip_detail_people_and_count">%1$d people, %2$d transactions</string>
+    <string name="trip_detail_people_and_count">%1$s, %2$s</string>
+    <plurals name="trip_detail_people">
+        <item quantity="one">%1$d person</item>
+        <item quantity="other">%1$d people</item>
+    </plurals>
+    <plurals name="trip_detail_transactions">
+        <item quantity="one">%1$d transaction</item>
+        <item quantity="other">%1$d transactions</item>
+    </plurals>
     <string name="trip_detail_row_meta">%1$s, %2$s</string>
     <string name="trip_detail_your_share">Your share %1$s</string>
     <!-- Screen text literals moved from code -->
@@ -833,6 +840,7 @@
     <string name="settings_msg_signed_out">Signed out of Google account</string>
     <string name="settings_msg_provisioned_workbook">Successfully provisioned %1$s master workbook</string>
     <string name="settings_msg_connected_workbook">Connected and formatted %1$s master workbook</string>
+    <string name="settings_err_friend_in_entries">%1$s is in saved entries, so this name cannot be changed yet.</string>
     <string name="settings_err_create_folder">Failed to create folder \'Personal Finance\': %1$s</string>
     <string name="settings_err_create_spreadsheet">Failed to create spreadsheet \'%1$s\': %2$s</string>
     <string name="settings_err_provision_workbook">Failed to provision workbook: %1$s</string>
