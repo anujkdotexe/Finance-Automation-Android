@@ -3,8 +3,10 @@ package com.financeautomation.service.worker
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -39,6 +41,7 @@ class MonthlyRolloverWorker(
     companion object {
         const val WORK_NAME: String = "monthly_rollover_periodic"
         const val MAX_RETRIES: Int = 5
+        const val WORK_NAME_ONCE: String = "monthly_rollover_once"
 
         suspend fun executeRollover(
             now: ZonedDateTime,
@@ -71,6 +74,14 @@ class MonthlyRolloverWorker(
                 return failed()
             }
             return androidx.work.ListenableWorker.Result.success()
+        }
+
+        /** One run as soon as there is a network, beside the daily one. */
+        fun runOnce(context: Context) {
+            val request = OneTimeWorkRequestBuilder<MonthlyRolloverWorker>()
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME_ONCE, ExistingWorkPolicy.REPLACE, request)
         }
 
         fun schedule(context: Context) {

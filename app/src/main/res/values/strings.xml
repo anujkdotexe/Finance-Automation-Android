@@ -1143,6 +1143,7 @@
     <string name="txns_voided_with_debt_unchanged_msg">Voided %1$s. Linked debt was left unchanged.</string>
     <string name="void_blocked_debt_repaid">Cannot void this expense because the linked debt was already partly or fully repaid, or offset against what your friend owed.</string>
     <string name="void_blocked_debt_offset">Cannot void this expense because the linked debt was offset against what your friend owed.</string>
+    <string name="void_blocked_receivable_settled">Cannot void this expense because a friend already paid back some or all of it, or it was set off against money you owed them.</string>
     <string name="void_blocked_ambiguous">Cannot void this expense because a debt that may belong to it cannot be identified safely.</string>
     <string name="void_blocked_debt_carried">Cannot void this expense because its debt was carried forward and the carried entry cannot be matched without doubt.</string>
     <string name="edit_blocked_debt_carried">Edit not saved. This debt was carried forward, so its amount, split, date and description cannot be changed here.</string>

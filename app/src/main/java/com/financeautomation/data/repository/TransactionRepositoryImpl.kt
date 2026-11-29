@@ -753,6 +753,17 @@ class TransactionRepositoryImpl(
             }
         }
 
+        // A payment recorded after the void was asked for, or on another device, shows only on the sheet
+        if (sheetDebit != null && !wasReceivableCarried && !sheetDebit.status.equals("Void", ignoreCase = true) &&
+            com.financeautomation.domain.usecase.VoidDecisionEngine.receivableTouched(
+                sheetDebit.totalAmount, sheetDebit.myShare, sheetDebit.owedToMe, sheetDebit.companions
+            )
+        ) {
+            return VoidDelivery.Blocked(
+                com.financeautomation.domain.model.VoidDecision.BlockReason.RECEIVABLE_PARTLY_SETTLED, null, sheetDebit
+            )
+        }
+
         val debtCopies = (decision as? com.financeautomation.domain.model.VoidDecision.VoidBoth)?.carriedCopies.orEmpty()
         val debtsToVoid = mutableListOf<SheetDebt>()
         debtToVoid?.let { debtsToVoid.add(it) }
@@ -1161,6 +1172,12 @@ class TransactionRepositoryImpl(
         }
         if (restoreRes is Result.Error) {
             return restoreRes
+        }
+        // The values saved with the void can be older than the payment that blocked it; the sheet has the new ones
+        if (blocked.reason == com.financeautomation.domain.model.VoidDecision.BlockReason.RECEIVABLE_PARTLY_SETTLED &&
+            blocked.debit != null
+        ) {
+            applySheetDebit(id, blocked.debit)
         }
         val onSheet = blocked.debt?.candidate
         if (onSheet != null) {
@@ -1783,6 +1800,10 @@ class TransactionRepositoryImpl(
      * workbook are not left behind.
      */
     override suspend fun planMonthlyCarry(now: java.time.ZonedDateTime): List<Pair<String, String>> = withContext(ioDispatcher) {
+        // Before sign in there is no ledger to carry anything in
+        if (preferencesRepository != null && preferencesRepository.getGoogleAccountEmailSync().isNullOrBlank()) {
+            return@withContext emptyList()
+        }
         val current = java.time.YearMonth.from(now)
         val done = preferencesRepository?.getPreference(PreferencesRepository.KEY_CARRY_DONE_MONTH)
             ?.let { saved -> runCatching { java.time.YearMonth.parse(saved) }.getOrNull() }
@@ -1980,6 +2001,17 @@ class TransactionRepositoryImpl(
                 }
                 requestSync()
                 return Result.Success(Unit)
+            }
+
+            if (!receivableCarried && !existing.status.equals(TransactionStatus.VOID.value, ignoreCase = true) &&
+                com.financeautomation.domain.usecase.VoidDecisionEngine.receivableTouched(
+                    existing.totalAmount, existing.myShare, existing.owedToMe, existing.companions
+                )
+            ) {
+                val reason = com.financeautomation.domain.model.VoidDecision.BlockReason.RECEIVABLE_PARTLY_SETTLED
+                lastVoidBlockReasonHolder = reason
+                com.financeautomation.core.utils.Diagnostics.record("VoidFriendPaid", "Void blocked: reason=${reason.name}")
+                return Result.Error(com.financeautomation.domain.model.VoidBlockedException(reason))
             }
 
             var linkedUntouchedPayId: String? = null
