@@ -3485,6 +3485,7 @@ class TransactionRepositoryImpl(
                     sheetInflow.uuid?.takeIf { it.isNotBlank() }?.let { seenLocalIds.add(it) }
                 }
             }
+            reconciledCount += importMissingIncome(snapshot)
             val prune = pruneMissingFromSheet(spreadsheetId, snapshot, seenLocalIds, pruneCandidates)
             prunedCount = prune.pruned
             manyMissing = prune.manyMissing
@@ -3499,6 +3500,44 @@ class TransactionRepositoryImpl(
             )
             Result.Error(e)
         }
+    }
+
+    /**
+     * Adds income the sheet holds and this phone does not, as on a new install. Only rows carrying an id are read, so
+     * a row can never come in twice. A void row stays away, and so does an id with anything still waiting to be sent.
+     */
+    private suspend fun importMissingIncome(snapshot: LedgerWorkbookSnapshot): Int {
+        val dao = resolveInflowDao() ?: return 0
+        val waiting = resolveSyncQueueDao().getAllQueueFlow().first().map { it.transactionId }.toSet()
+        var added = 0
+        for (row in snapshot.monthTabs.flatMap { it.inflows }) {
+            val id = row.uuid?.takeIf { it.isNotBlank() } ?: continue
+            val date = row.dateSerial ?: continue
+            if (row.amountReceived <= 0.0 || row.reason.startsWith("[Void] ")) continue
+            if (id in waiting || dao.getById(id) != null) continue
+            val timestamp = java.time.LocalDateTime.of(
+                DateSerialUtils.fromDateSerial(date), DateSerialUtils.fromTimeSerial(row.timeSerial ?: 0.0)
+            ).atZone(sheetTimeZone).toInstant().toEpochMilli()
+            dao.insert(
+                InflowEntity(
+                    id = id,
+                    timestamp = timestamp,
+                    amount = row.amountReceived,
+                    account = row.account,
+                    inflowType = row.inflowType,
+                    source = row.sender,
+                    note = row.reason,
+                    createdAt = timestamp,
+                    status = "CONFIRMED"
+                )
+            )
+            // It settled earlier debts, which a void cannot reopen: the same block as on the phone that logged it
+            if (row.linkedDebits.isNotBlank()) {
+                preferencesRepository?.setPreference(SettledInflowMarker.key(id), "1", isDirty = false)
+            }
+            added++
+        }
+        return added
     }
 
     private class PruneCandidates(
