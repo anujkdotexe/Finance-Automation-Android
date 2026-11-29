@@ -20,6 +20,7 @@ object VoidDialogUtils {
     fun blockMessageResId(reason: VoidDecision.BlockReason): Int = when (reason) {
         VoidDecision.BlockReason.DEBT_PARTIALLY_OR_FULLY_REPAID -> R.string.void_blocked_debt_repaid
         VoidDecision.BlockReason.DEBT_OFFSET -> R.string.void_blocked_debt_offset
+        VoidDecision.BlockReason.RECEIVABLE_PARTLY_SETTLED -> R.string.void_blocked_receivable_settled
         VoidDecision.BlockReason.AMBIGUOUS_DEBT_MATCH -> R.string.void_blocked_ambiguous
         VoidDecision.BlockReason.DEBT_CARRIED_FORWARD -> R.string.void_blocked_debt_carried
         VoidDecision.BlockReason.SHEET_READ_FAILED -> R.string.void_blocked_sheet_error

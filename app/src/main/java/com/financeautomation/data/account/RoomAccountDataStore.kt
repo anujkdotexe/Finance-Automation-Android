@@ -12,14 +12,13 @@ class RoomAccountDataStore(
 ) : AccountDataStore {
 
     override suspend fun pendingCount(): Int =
-        databaseProvider().syncQueueDao().getAllQueueFlow().first()
-            .count { it.operationType != SyncQueueEntity.OP_CONFIG_PUSH }
+        userEntries(databaseProvider().syncQueueDao().getAllQueueFlow().first()).size
 
     override suspend fun hasLocalData(): Boolean {
         val db = databaseProvider()
         return db.transactionDao().getTransactionsFlow().first().isNotEmpty() ||
             db.inflowDao().getAllInflows().first().isNotEmpty() ||
-            db.syncQueueDao().getAllQueueFlow().first().isNotEmpty()
+            userEntries(db.syncQueueDao().getAllQueueFlow().first()).isNotEmpty()
     }
 
     override suspend fun wipe() {
@@ -39,6 +38,15 @@ class RoomAccountDataStore(
     }
 
     companion object {
+        /** Steps the app queues for itself. They hold nothing the user entered, so losing them loses nothing. */
+        private val APP_OWN_OPERATIONS = setOf(
+            SyncQueueEntity.OP_CONFIG_PUSH, SyncQueueEntity.OP_CARRY_FORWARD, SyncQueueEntity.OP_YEAR_CLOSE
+        )
+
+        /** The queued items that came from something the user did. */
+        fun userEntries(queue: List<SyncQueueEntity>): List<SyncQueueEntity> =
+            queue.filterNot { it.operationType in APP_OWN_OPERATIONS }
+
         /** Every per-account table. Pipeline events are diagnostics of the app and the preferences table is handled apart. */
         val WIPED_TABLES: List<String> = listOf(
             "transactions", "companions", "categories", "sync_queue", "accounts", "trip_tags", "lineage",

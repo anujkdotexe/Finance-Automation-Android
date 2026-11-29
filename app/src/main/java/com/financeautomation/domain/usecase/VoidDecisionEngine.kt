@@ -92,6 +92,16 @@ object VoidDecisionEngine {
         }
     }
 
+    /**
+     * True when the friends' side of a split is no longer what the split created: they paid some or all of it back,
+     * or it was set off against what the owner owed them. Voiding such an expense would leave that money standing
+     * against nothing, so it is blocked. A carried debt is judged through its copies instead.
+     */
+    fun receivableTouched(total: Double, myShare: Double, owedToMe: Double, companions: String): Boolean {
+        if (companions.isBlank() || companions.trim().equals("Personal", ignoreCase = true)) return false
+        return abs(owedToMe - (total - myShare)) >= 0.02
+    }
+
     private fun evaluateCandidate(
         candidate: PayableCandidate,
         expenseTotal: Double,
