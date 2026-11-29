@@ -62,7 +62,9 @@ class SyncErrorHandlingTest {
             val item = h.queueOf("txn_a")
             assertTrue("run reports a retryable error for $code", res is Result.Error)
             assertNotEquals("HTTP $code must not become retry 999", 999, item.retryCount)
-            assertEquals("HTTP $code counts one retry", 1, item.retryCount)
+            // A rate limit is a pause Google asks for, so it uses up no attempt; other temporary faults use one
+            val attempts = if (code == 408 || code == 503) 1 else 0
+            assertEquals("HTTP $code attempts used", attempts, item.retryCount)
             assertEquals(
                 "HTTP $code must not send the row to review",
                 ReviewState.CONFIRMED.name, h.tDao.rows["txn_a"]!!.reviewState

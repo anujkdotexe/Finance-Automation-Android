@@ -24,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
 import java.time.Instant
@@ -102,11 +103,12 @@ class RefillKeepsSettledDebtsTest {
 
     private suspend fun saved(
         id: String, merchant: String, total: Double, share: Double, owed: Double, status: String,
-        synced: Boolean = true
+        synced: Boolean = true,
+        at: Long = november
     ) = tDao.insert(
         TransactionEntity(
             id = id,
-            timestamp = november,
+            timestamp = at,
             dateSerial = DateSerialUtils.toDateSerial(november),
             timeSerial = 0.5,
             account = "Cash",
@@ -217,6 +219,96 @@ class RefillKeepsSettledDebtsTest {
         repeat(3) { repo.syncPendingTransactions(userInitiated = true) }
 
         assertEquals(Triple("Dec26", 400.0, "Pending"), written("txn_skipped"))
+    }
+
+    private suspend fun savedMany(count: Int) {
+        for (i in 1..count) {
+            saved(
+                "txn_$i", "Item $i", total = 10.0 * i, share = 10.0 * i, owed = 0.0, status = "Personal",
+                at = november + i * 60_000L
+            )
+        }
+        iDao.insert(
+            InflowEntity(
+                id = "inflow_1", timestamp = november, amount = 75.0, account = "Cash",
+                inflowType = "Income", source = "Shop", note = "Cashback"
+            )
+        )
+        pDao.upsert(
+            PayableEntity(
+                uuid = "pay_1", dateIncurredSerial = DateSerialUtils.toDateSerial(november), timeSerial = 0.5,
+                paidBy = "Riya", whatFor = "Tickets", amountIOwe = 90.0, dateRepaidSerial = null,
+                repaymentStatus = "Pending", tabName = "Nov26", sheetRowIndex = 4
+            )
+        )
+    }
+
+    private fun valueWrites() = sheet.calls.count { it.method == "POST" && it.url.contains("values:batchUpdate") }
+
+    @Test
+    fun aRefillOfManyRowsNeedsOnlyAFewRequests() = runBlocking {
+        savedMany(30)
+
+        repo.requeueYearForNewWorkbook(2026)
+        sheet.calls.clear()
+        repo.syncPendingTransactions(userInitiated = true)
+
+        val reads = sheet.calls.count { it.method == "GET" }
+        assertEquals("value writes", 1, valueWrites())
+        assertTrue("too many reads: $reads", reads <= 12)
+        assertEquals((1..30).map { "txn_$it" }, (4..33).map { sheet.getCell("Nov26", it, "AD") })
+        assertEquals("inflow_1", sheet.getCell("Nov26", 4, "AE"))
+        assertEquals("pay_1", sheet.getCell("Nov26", 4, "AF"))
+        // November is over in this test, so the usual carry of its open debt is queued afterwards
+        assertEquals(
+            emptyList<SyncQueueEntity>(),
+            qDao.getAllPending().filterNot { it.operationType == SyncQueueEntity.OP_CARRY_FORWARD }
+        )
+        assertEquals(SyncState.SYNCED.name, tDao.getById("txn_7")!!.syncState)
+        assertEquals(10, tDao.getById("txn_7")!!.sheetRowIndex)
+    }
+
+    @Test
+    fun aRefillWhoseReplyIsLostAddsNoRowTwice() = runBlocking {
+        savedMany(5)
+        repo.requeueYearForNewWorkbook(2026)
+        sheet.failValueWrite(1, applied = true)
+
+        repeat(3) { repo.syncPendingTransactions(userInitiated = true) }
+
+        assertTrue(sheet.faultWasHit())
+        val ids = (4..40).mapNotNull { sheet.getCell("Nov26", it, "AD") }
+        assertEquals((1..5).map { "txn_$it" }, ids)
+        assertEquals(null, sheet.getCell("Nov26", 5, "AE"))
+        assertEquals(null, sheet.getCell("Nov26", 5, "AF"))
+        assertEquals(emptyList<SyncQueueEntity>(), qDao.getAllPending())
+    }
+
+    @Test
+    fun aVoidStillWaitingToBeSentIsNotLostByTheRefill() = runBlocking {
+        saved("txn_wait", "Shoes", total = 500.0, share = 500.0, owed = 0.0, status = "Personal")
+        repo.voidTransaction("txn_wait")
+
+        refill()
+
+        val row = rowWith(SheetSchemaConstants.COL_LETTER_DEBIT_UUID, "txn_wait")
+        assertEquals("[Void] Shoes", row[column("D")])
+        assertEquals("Void", row[column("K")])
+        assertEquals(0.0, row[column("G")].toString().toDouble(), 0.001)
+        assertEquals(emptyList<SyncQueueEntity>(), qDao.getAllPending())
+    }
+
+    @Test
+    fun rateLimitsNeverTurnARowIntoAFailedOne() = runBlocking {
+        savedMany(3)
+        repo.requeueYearForNewWorkbook(2026)
+        sheet.forceValueWriteStatus = 429
+
+        repeat(12) { repo.syncPendingTransactions(userInitiated = true) }
+
+        val waiting = qDao.getAllPending()
+        assertEquals(5, waiting.size)
+        assertTrue("retry counts: ${waiting.map { it.retryCount }}", waiting.all { it.retryCount == 0 })
     }
 
     @Test
