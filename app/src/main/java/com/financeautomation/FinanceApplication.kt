@@ -168,6 +168,17 @@ class FinanceApplication : Application() {
 
         // 3. Schedule daily periodic monthly rollover check and 6-hour listener health worker
         com.financeautomation.service.worker.MonthlyRolloverWorker.schedule(applicationContext)
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val prefs = appContainer.preferencesRepository
+                com.financeautomation.domain.usecase.CarryWhenLedgerConnected(prefs) {
+                    com.financeautomation.service.worker.MonthlyRolloverWorker.runOnce(applicationContext)
+                }.watch(prefs.getGoogleAccountEmail(), prefs.getSpreadsheetId())
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Diagnostics.record("FinanceApplication", "${e.javaClass.simpleName}: carry on first connection")
+            }
+        }
         com.financeautomation.service.worker.NotificationListenerHealthWorker.schedule(applicationContext)
         com.financeautomation.service.worker.CapturePipelineHealthWorker.schedule(applicationContext)
 
