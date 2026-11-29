@@ -289,7 +289,12 @@ object InputPolicy {
         val cleanNoteText = cleanNote(note)
         if (cleanNoteText.isNotBlank()) return cleanNoteText
         val cleanNameText = cleanName(name)
-        return if (cleanNameText.isNotBlank()) "Settlement from $cleanNameText" else optionKey
+        // Only a friend settlement is described that way; any other money received keeps its own kind
+        return if (cleanNameText.isNotBlank() && optionKey == "Friend Settlement") {
+            "Settlement from $cleanNameText"
+        } else {
+            optionKey
+        }
     }
 
     /**

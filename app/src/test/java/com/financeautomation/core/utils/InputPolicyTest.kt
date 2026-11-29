@@ -207,6 +207,10 @@ class InputPolicyTest {
         assertEquals("Settlement from Kabir", InputPolicy.buildSettlementReason("Kabir ", ""))
         assertEquals("Settlement from Kabir", InputPolicy.buildSettlementReason("Kabir ", "   "))
 
+        // Other money received is not called a settlement
+        assertEquals("Income", InputPolicy.buildSettlementReason("Employer", optionKey = "Income"))
+        assertEquals("Refund / Return", InputPolicy.buildSettlementReason("Store", optionKey = "Refund / Return"))
+
         // When a note is provided, note takes precedence and is trimmed
         assertEquals("Dinner payback", InputPolicy.buildSettlementReason("Kabir ", "Dinner payback "))
 
