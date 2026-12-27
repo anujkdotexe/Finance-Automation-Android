@@ -62,6 +62,10 @@ The application requests only the `https://www.googleapis.com/auth/drive.file` s
 
 ---
 
-## 6. Contact
+## 6. Beta Access Requests (Website)
+
+The beta access form on the website writes an email for you on your own device. The website does not send or store what you type. If you choose to send that email, Anuj Kondawar, the developer, receives your name, your email address and anything else you write in it. It is used only to add you as a tester and to contact you about the beta, and you can ask for it to be deleted at any time.
+
+## 7. Contact
 
 For technical questions or concerns regarding privacy, please open an issue in the project repository.

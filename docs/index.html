@@ -37,10 +37,10 @@
       <h1>Log every payment without typing a thing.</h1>
       <p class="lead">Money Ledger reads your UPI and bank payment alerts on your phone, asks you to pick a category in one tap, and writes the entry to a Google Sheet that only you own.</p>
       <div class="actions">
-        <a class="btn btn-primary" href="https://github.com/anujkdotexe/Finance-Automation-Android/releases/latest">Download the beta APK</a>
-        <a class="btn btn-outline" href="https://github.com/anujkdotexe/Finance-Automation-Android">View the source on GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/anujkdotexe/Finance-Automation-Android">View the source on GitHub</a>
+        <a class="btn btn-outline" href="privacy/">Read the privacy policy</a>
       </div>
-      <p class="hero-note">For Android 9 and newer. Google sign in works only for invited testers during the beta, so <a href="https://github.com/anujkdotexe/Finance-Automation-Android/issues">ask for access</a> first.</p>
+      <p class="hero-note">Open source under the MIT License. The beta is by invitation. <a href="#beta">Ask for access</a>.</p>
     </div>
     <div class="phones" aria-label="The app on a phone">
       <figure class="phone first">
@@ -191,8 +191,28 @@
     </div>
     <div class="actions">
       <a class="btn btn-primary" href="https://github.com/anujkdotexe/Finance-Automation-Android">Open the repository</a>
-      <a class="btn btn-outline" href="https://github.com/anujkdotexe/Finance-Automation-Android/issues">Ask for beta access</a>
+      <a class="btn btn-outline" href="#beta">Ask for beta access</a>
     </div>
+  </div>
+</section>
+<section id="beta">
+  <div class="wrap">
+    <div class="section-head">
+      <h2>Ask for beta access</h2>
+      <p>The beta is by invitation. Fill in your details and we will write the request email for you. You review it and press Send.</p>
+    </div>
+    <form class="beta-form" id="beta-form">
+      <label for="beta-name">Your name</label>
+      <input id="beta-name" type="text" autocomplete="name" required maxlength="80">
+      <label for="beta-email">Google account email you will sign in with</label>
+      <input id="beta-email" type="email" autocomplete="email" required maxlength="120">
+      <div class="actions">
+        <button type="submit" class="btn btn-primary" value="gmail">Write it in Gmail</button>
+        <button type="submit" class="btn btn-outline" value="app">Use my mail app</button>
+      </div>
+      <p class="hero-note">Nothing is sent until you press Send in your email. No mail app? Write to <a href="mailto:kondawaranuj2@gmail.com">kondawaranuj2@gmail.com</a>. See the <a href="privacy/#beta">privacy policy</a>.</p>
+      <p class="hero-note" id="beta-status" role="status"></p>
+    </form>
   </div>
 </section>
 </main>
@@ -209,5 +229,6 @@
 </footer>
 
 <script src="assets/demo.js"></script>
+<script src="assets/beta.js"></script>
 </body>
 </html>
