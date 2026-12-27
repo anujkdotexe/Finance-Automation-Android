@@ -167,7 +167,7 @@ The agents collaborate asynchronously through a zero-dependency Model Context Pr
 
 ## Licence
 
-This project is open source under the MIT License. See the [LICENSE](LICENSE) file. Third party libraries keep their own licences, which are listed inside the app on the Open source licences screen.
+All rights reserved. Using or copying this code needs written permission; see the [LICENSE](LICENSE) file. Third party libraries keep their own licences, which are listed inside the app on the Open source licences screen.
 
 ---
 
