@@ -4,7 +4,10 @@ import com.financeautomation.domain.repository.PreferencesRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -197,6 +200,8 @@ object PackageWhitelist {
     }
 
     fun resetForTesting() {
+        // A write still waiting in the background would otherwise run later and save the cleared sets
+        runBlocking { coroutineScope.coroutineContext.job.children.toList().forEach { it.cancelAndJoin() } }
         disabledPackages.clear()
         userWatchedPackages.clear()
         touchedDisabled.clear()

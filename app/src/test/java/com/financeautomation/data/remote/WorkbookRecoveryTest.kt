@@ -25,12 +25,18 @@ import java.time.ZonedDateTime
 /** A stored workbook the signed in account cannot open is replaced by a search, not reported as an error. */
 class WorkbookRecoveryTest {
 
+    /** The sheet fixtures hold a Nov26 tab, so the code under test must be in November 2026 too. */
+    private val testClock: java.time.Clock = java.time.Clock.fixed(
+        java.time.Instant.parse("2026-11-15T12:00:00Z"),
+        java.time.ZoneId.of("Asia/Kolkata")
+    )
+
     private val json = "application/json; charset=utf-8".toMediaType()
     private val tokens = object : TokenProvider {
         override fun getAccessToken(): String = "t"
         override fun refreshAccessToken(): String = "t"
     }
-    private val year = ZonedDateTime.now(ZoneId.of("Asia/Kolkata")).year
+    private val year = ZonedDateTime.now(testClock).year
     private val yearIds = mutableMapOf<Int, String>()
     private var legacySpreadsheetId: String? = null
     private val rawPrefs = mutableMapOf<String, String?>()
@@ -80,9 +86,10 @@ class WorkbookRecoveryTest {
                     r.method == "GET" -> response(r, 200, """{"spreadsheetId":"new_id","sheets":[{"properties":{"sheetId":0,"title":"Dashboard","gridProperties":{"rowCount":1000,"columnCount":35}}},{"properties":{"sheetId":1,"title":"Config","gridProperties":{"rowCount":1000,"columnCount":35}}}]}""")
                     else -> response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":0}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        return WorkbookResolver(drive, sheets, prefs)
+        return WorkbookResolver(drive, sheets, prefs, clock = testClock)
     }
 
     @Test
@@ -129,9 +136,10 @@ class WorkbookRecoveryTest {
                     r.method == "GET" -> response(r, 200, """{"spreadsheetId":"any","sheets":[{"properties":{"sheetId":0,"title":"Dashboard","gridProperties":{"rowCount":1000,"columnCount":35}}},{"properties":{"sheetId":1,"title":"Config","gridProperties":{"rowCount":1000,"columnCount":35}}}]}""")
                     else -> response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":0}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
         assertTrue("expected success but was $res", res is Result.Success)
         assertEquals("new_id", (res as Result.Success).data)
@@ -164,9 +172,10 @@ class WorkbookRecoveryTest {
                     r.method == "GET" -> response(r, 200, """{"spreadsheetId":"any","sheets":[{"properties":{"sheetId":0,"title":"Dashboard","gridProperties":{"rowCount":1000,"columnCount":35}}},{"properties":{"sheetId":1,"title":"Config","gridProperties":{"rowCount":1000,"columnCount":35}}}]}""")
                     else -> response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":0}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
         assertTrue("expected success but was $res", res is Result.Success)
         assertEquals("new_id", (res as Result.Success).data)
@@ -199,9 +208,10 @@ class WorkbookRecoveryTest {
                     r.method == "GET" -> response(r, 200, """{"spreadsheetId":"healthy_id","sheets":[{"properties":{"sheetId":0,"title":"Dashboard","gridProperties":{"rowCount":1000,"columnCount":35}}},{"properties":{"sheetId":1,"title":"Config","gridProperties":{"rowCount":1000,"columnCount":35}}}]}""")
                     else -> response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":0}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
         assertTrue("expected success but was $res", res is Result.Success)
         assertEquals("healthy_id", (res as Result.Success).data)
@@ -225,9 +235,10 @@ class WorkbookRecoveryTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, "{}")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
         assertTrue("expected Result.Error on network exception, was $res", res is Result.Error)
         assertEquals("old_id", yearIds[year])
@@ -247,9 +258,10 @@ class WorkbookRecoveryTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, "{}")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
         assertTrue("expected Result.Error on 500 error, was $res", res is Result.Error)
         assertEquals("old_id", yearIds[year])
@@ -273,9 +285,10 @@ class WorkbookRecoveryTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, "{}")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.findExisting(year)
         assertEquals(Result.Success("new_id"), res)
     }
@@ -295,9 +308,10 @@ class WorkbookRecoveryTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, "{}")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.findExisting(year)
         assertTrue("expected Result.Error, was $res", res is Result.Error)
     }
@@ -333,9 +347,10 @@ class WorkbookRecoveryTest {
                     }
                     else -> response(r, 200, """{"replies":[]}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
-        return WorkbookResolver(drive, sheets, prefs)
+        return WorkbookResolver(drive, sheets, prefs, clock = testClock)
     }
 
     @Test
@@ -414,10 +429,11 @@ class WorkbookRecoveryTest {
                     else ->
                         response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":10}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
 
         assertTrue("Expected Result.Success, was $res", res is Result.Success)
@@ -473,10 +489,11 @@ class WorkbookRecoveryTest {
                     else ->
                         response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":10}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
 
         assertTrue("Expected Result.Success, was $res", res is Result.Success)
@@ -532,10 +549,11 @@ class WorkbookRecoveryTest {
                     else ->
                         response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":10}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
 
         assertTrue("Expected Result.Success, was $res", res is Result.Success)
@@ -666,11 +684,12 @@ class WorkbookRecoveryTest {
                     else ->
                         response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":10}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         // Sign in triggers resolution with forceValidateTabs = true
-        val resolver = WorkbookResolver(drive, sheets, prefs)
+        val resolver = WorkbookResolver(drive, sheets, prefs, clock = testClock)
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
 
         assertTrue("Expected Result.Success, was $res", res is Result.Success)
@@ -719,7 +738,8 @@ class WorkbookRecoveryTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, "{}")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
@@ -762,7 +782,8 @@ class WorkbookRecoveryTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, "{}")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
@@ -805,7 +826,8 @@ class WorkbookRecoveryTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, "{}")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
@@ -852,7 +874,8 @@ class WorkbookRecoveryTest {
                         response(r, 200, """{"spreadsheetId":"replacement_sync_id","sheets":[{"properties":{"sheetId":0,"title":"Dashboard","gridProperties":{"rowCount":1000,"columnCount":35}}},{"properties":{"sheetId":1,"title":"Config","gridProperties":{"rowCount":1000,"columnCount":35}}}]}""")
                     else -> response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":0}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
