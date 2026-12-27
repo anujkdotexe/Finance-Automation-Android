@@ -40,6 +40,12 @@ import java.lang.reflect.Proxy
  */
 class SyncDecisionTest {
 
+    /** The sheet fixtures hold a Nov26 tab, so the code under test must be in November 2026 too. */
+    private val testClock: java.time.Clock = java.time.Clock.fixed(
+        java.time.Instant.parse("2026-11-15T12:00:00Z"),
+        java.time.ZoneId.of("Asia/Kolkata")
+    )
+
     @Test
     fun testQueuedInsert_whoseSheetRowWasChangedByAnotherDevice_isNotOverwrittenSilently() = runBlocking {
         val h = SyncHarness()
@@ -307,7 +313,8 @@ class SyncDecisionTest {
 
         val sheetsClient = GoogleSheetsClient(
             okHttpClient = OkHttpClient.Builder().addInterceptor(sheetsInterceptor).build(),
-            tokenProvider = fakeTokens
+            tokenProvider = fakeTokens,
+            clock = testClock
         )
 
         val prefsMap = mutableMapOf<String, String?>()
@@ -332,7 +339,8 @@ class SyncDecisionTest {
         val resolver = WorkbookResolver(
             googleDriveClient = driveClient,
             googleSheetsClient = sheetsClient,
-            preferencesRepository = fakePrefs
+            preferencesRepository = fakePrefs,
+            clock = testClock
         )
 
         // On a fresh reinstall, local preferences have no spreadsheet ID stored for this year

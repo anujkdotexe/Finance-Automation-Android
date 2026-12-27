@@ -171,7 +171,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository()
@@ -304,7 +305,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository()
@@ -328,7 +330,7 @@ class WorkbookResolverTest {
         var batchUpdateCalled = false
         var batchBody = ""
         val foundWorkbookId = "existing_partial_month_wb_789"
-        val currentMonthTab = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).format(java.time.format.DateTimeFormatter.ofPattern("MMMyy", java.util.Locale.US))
+        val currentMonthTab = java.time.ZonedDateTime.now(fixedClock).format(java.time.format.DateTimeFormatter.ofPattern("MMMyy", java.util.Locale.US))
 
         val driveClient = GoogleDriveClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
@@ -441,7 +443,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository()
@@ -468,7 +471,7 @@ class WorkbookResolverTest {
         var batchUpdateCalled = false
         var batchBody = ""
         val foundWorkbookId = "existing_no_month_wb_790"
-        val currentMonthTab = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata")).format(java.time.format.DateTimeFormatter.ofPattern("MMMyy", java.util.Locale.US))
+        val currentMonthTab = java.time.ZonedDateTime.now(fixedClock).format(java.time.format.DateTimeFormatter.ofPattern("MMMyy", java.util.Locale.US))
 
         val driveClient = GoogleDriveClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
@@ -575,7 +578,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository()
@@ -793,7 +797,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository()
@@ -918,7 +923,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository().apply {
@@ -1033,7 +1039,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository().apply {
@@ -1135,7 +1142,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository().apply {
@@ -1242,7 +1250,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository().apply {
@@ -1358,7 +1367,8 @@ class WorkbookResolverTest {
                     }
                 }
             }).build(),
-            fakeTokenProvider
+            fakeTokenProvider,
+            clock = fixedClock
         )
 
         val prefs = FakePreferencesRepository().apply {
@@ -1466,7 +1476,8 @@ class WorkbookResolverTest {
                         }
                     }
                 }).build(),
-                fakeTokenProvider
+                fakeTokenProvider,
+                clock = fixedClock
             )
 
             val prefs = FakePreferencesRepository().apply {

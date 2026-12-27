@@ -22,7 +22,8 @@ fun createTestAccountingSyncExecutor(
     lineageDao: LineageDao? = null,
     transactionDao: TransactionDao? = null,
     inflowDao: InflowDao? = null,
-    payableDao: PayableDao? = null
+    payableDao: PayableDao? = null,
+    clock: () -> Long = { System.currentTimeMillis() }
 ): AccountingSyncExecutor {
     val tokenProvider = object : TokenProvider {
         override fun getAccessToken(): String = "test_token"
@@ -38,6 +39,7 @@ fun createTestAccountingSyncExecutor(
         lineageDao = lineageDao,
         transactionDao = transactionDao,
         inflowDao = inflowDao,
-        payableDao = payableDao
+        payableDao = payableDao,
+        clock = clock
     )
 }

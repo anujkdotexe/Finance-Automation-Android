@@ -48,6 +48,12 @@ import java.time.ZonedDateTime
 
 class WorkbookReplacedRequeueTest {
 
+    /** The sheet fixtures hold a Nov26 tab, so the code under test must be in November 2026 too. */
+    private val testClock: java.time.Clock = java.time.Clock.fixed(
+        java.time.Instant.parse("2026-11-15T12:00:00Z"),
+        java.time.ZoneId.of("Asia/Kolkata")
+    )
+
     private val json = "application/json; charset=utf-8".toMediaType()
     private val tokens = object : TokenProvider {
         override fun getAccessToken(): String = "t"
@@ -207,7 +213,8 @@ class WorkbookReplacedRequeueTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, """{"spreadsheetId":"healthy_wb","sheets":[{"properties":{"sheetId":0,"title":"Dashboard"}}]}""")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         yearIds[year] = "healthy_wb"
@@ -215,7 +222,8 @@ class WorkbookReplacedRequeueTest {
             googleDriveClient = drive,
             googleSheetsClient = sheets,
             preferencesRepository = prefs,
-            onWorkbookReplaced = { _, _, _ -> replacedCalls++ }
+            onWorkbookReplaced = { _, _, _ -> replacedCalls++ },
+            clock = testClock
         )
 
         val res = resolver.resolveForYear(year, forceValidateTabs = false)
@@ -259,7 +267,8 @@ class WorkbookReplacedRequeueTest {
                         response(r, 200, """{"spreadsheetId":"found_other_id","sheets":[{"properties":{"sheetId":0,"title":"Dashboard","gridProperties":{"rowCount":1000,"columnCount":35}}},{"properties":{"sheetId":1,"title":"Config","gridProperties":{"rowCount":1000,"columnCount":35}}}]}""")
                     else -> response(r, 200, """{"replies":[{"addSheet":{"properties":{"sheetId":7,"title":"Tab"}}}],"totalUpdatedCells":0}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
@@ -271,7 +280,8 @@ class WorkbookReplacedRequeueTest {
                 replacedYear = y
                 replacedOld = old
                 replacedNew = newId
-            }
+            },
+            clock = testClock
         )
 
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
@@ -325,7 +335,8 @@ class WorkbookReplacedRequeueTest {
                     r.method == "GET" -> response(r, 200, """{"spreadsheetId":"created_sheet_id","sheets":[{"properties":{"sheetId":0,"title":"Sheet1"}}]}""")
                     else -> response(r, 200, """{"replies":[]}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
@@ -337,7 +348,8 @@ class WorkbookReplacedRequeueTest {
                 replacedYear = y
                 replacedOld = old
                 replacedNew = newId
-            }
+            },
+            clock = testClock
         )
 
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
@@ -382,14 +394,16 @@ class WorkbookReplacedRequeueTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, """{"replies":[]}""")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
             googleDriveClient = drive,
             googleSheetsClient = sheets,
             preferencesRepository = prefs,
-            onWorkbookReplaced = { _, _, _ -> replacedCalls++ }
+            onWorkbookReplaced = { _, _, _ -> replacedCalls++ },
+            clock = testClock
         )
 
         val res = resolver.resolveForYear(year, forceValidateTabs = true)
@@ -431,14 +445,16 @@ class WorkbookReplacedRequeueTest {
                         response(r, 200, """{"spreadsheetId":"same_wb_id","sheets":[{"properties":{"sheetId":0,"title":"Dashboard"}},{"properties":{"sheetId":1,"title":"Jan26"}}]}""")
                     else -> response(r, 200, """{"replies":[]}""")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
             googleDriveClient = drive,
             googleSheetsClient = sheets,
             preferencesRepository = prefs,
-            onWorkbookReplaced = { _, _, _ -> replacedCalls++ }
+            onWorkbookReplaced = { _, _, _ -> replacedCalls++ },
+            clock = testClock
         )
 
         val res = resolver.resolveForYear(year, forceValidateTabs = false)
@@ -487,7 +503,8 @@ class WorkbookReplacedRequeueTest {
                     }
                     else -> response(r, 200, "{}")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val executor = createTestAccountingSyncExecutor(
@@ -581,7 +598,8 @@ class WorkbookReplacedRequeueTest {
                     }
                     else -> response(r, 200, "{}")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val executor = createTestAccountingSyncExecutor(
@@ -660,7 +678,8 @@ class WorkbookReplacedRequeueTest {
                     }
                     else -> response(r, 200, "{}")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val executor = createTestAccountingSyncExecutor(
@@ -789,12 +808,14 @@ class WorkbookReplacedRequeueTest {
                     r.method == "POST" && url.contains("batchUpdate") -> response(r, 200, """{"replies":[]}""")
                     else -> response(r, 200, "{}")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         yearIds[year] = "new_wb"
 
         val executor = createTestAccountingSyncExecutor(
+            clock = testClock::millis,
             sheetsClient = sheets,
             syncQueueDao = qDao,
             transactionDao = tDao,
@@ -803,6 +824,7 @@ class WorkbookReplacedRequeueTest {
         )
 
         val repo = TransactionRepositoryImpl(
+            clock = testClock::millis,
             transactionDao = tDao,
             syncQueueDao = qDao,
             inflowDao = inDao,
@@ -876,7 +898,8 @@ class WorkbookReplacedRequeueTest {
                     }
                     else -> response(r, 200, "{}")
                 }
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val executor = createTestAccountingSyncExecutor(sheetsClient = sheets, payableDao = pDao)
@@ -1269,14 +1292,16 @@ class WorkbookReplacedRequeueTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, """{"replies":[]}""")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
             googleDriveClient = drive,
             googleSheetsClient = sheets,
             preferencesRepository = prefs,
-            onWorkbookReplaced = { _, _, _ -> requeueCalls++ }
+            onWorkbookReplaced = { _, _, _ -> requeueCalls++ },
+            clock = testClock
         )
 
         val res = resolver.createFreshWorkbook(year, copyHistory = false)
@@ -1348,7 +1373,8 @@ class WorkbookReplacedRequeueTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, """{"replies":[]}""")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val executor = createTestAccountingSyncExecutor(
@@ -1378,7 +1404,8 @@ class WorkbookReplacedRequeueTest {
             onWorkbookReplaced = { y, _, _ ->
                 requeueCalled = true
                 repo.requeueYearForNewWorkbook(y)
-            }
+            },
+            clock = testClock
         )
 
         val res = resolver.createFreshWorkbook(year, copyHistory = true)
@@ -1420,13 +1447,15 @@ class WorkbookReplacedRequeueTest {
         val sheets = GoogleSheetsClient(
             OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
                 response(chain.request(), 200, """{"replies":[]}""")
-            }).build(), tokens
+            }).build(), tokens,
+            clock = testClock
         )
 
         val resolver = WorkbookResolver(
             googleDriveClient = drive,
             googleSheetsClient = sheets,
-            preferencesRepository = prefs
+            preferencesRepository = prefs,
+            clock = testClock
         )
 
         // 1. copyHistory = false
@@ -1508,6 +1537,7 @@ class WorkbookReplacedRequeueTest {
         )
 
         val executor = createTestAccountingSyncExecutor(
+            clock = testClock::millis,
             sheetsClient = sheets,
             syncQueueDao = qDao,
             transactionDao = tDao,
@@ -1516,6 +1546,7 @@ class WorkbookReplacedRequeueTest {
         )
 
         val repo = TransactionRepositoryImpl(
+            clock = testClock::millis,
             transactionDao = tDao,
             syncQueueDao = qDao,
             inflowDao = inDao,
@@ -1532,7 +1563,8 @@ class WorkbookReplacedRequeueTest {
             preferencesRepository = prefs,
             onWorkbookReplaced = { y, _, _ ->
                 repo.requeueYearForNewWorkbook(y)
-            }
+            },
+            clock = testClock
         )
 
         // Create fresh workbook with Start empty (copyHistory = false)
