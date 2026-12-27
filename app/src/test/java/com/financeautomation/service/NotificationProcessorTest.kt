@@ -99,7 +99,7 @@ class NotificationProcessorTest {
     fun process_selfNotification_dropped() = runBlocking {
         val result = processor.process(
             sourcePackage = "com.financeautomation",
-            title = "Finance Automation",
+            title = "Money Ledger",
             text = "Self alert"
         )
         assertTrue(result is NotificationProcessingOutcome.Ignored)

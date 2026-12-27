@@ -62,7 +62,7 @@ class CompatibilityReportBuilderTest {
         val report = CompatibilityReportBuilder.buildMarkdown(data)
 
         // Positive assertions
-        assertTrue(report.contains("# Finance Automation - Compatibility Report"))
+        assertTrue(report.contains("# Money Ledger - Compatibility Report"))
         assertTrue(report.contains("SM-S928B"))
         assertTrue(report.contains("Testing missed payment note"))
         assertTrue(report.contains("Notification Access: OK"))

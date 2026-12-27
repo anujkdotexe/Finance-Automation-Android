@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Finance Automation | Expense logging that stays on your phone</title>
+<title>Money Ledger | Expense logging that starts on your phone</title>
 <meta name="description" content="A native Android app that turns UPI and bank notifications into a categorized ledger in your own Google Sheet. Offline first, private by design, open source.">
 <meta name="theme-color" content="#0f1416">
-<meta property="og:title" content="Finance Automation">
+<meta property="og:title" content="Money Ledger">
 <meta property="og:description" content="Turn payment notifications into a clean ledger in your own Google Sheet. Private by design and open source.">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
@@ -16,8 +16,10 @@
 
 <header class="site-header">
   <div class="wrap">
-    <a class="brand" href="./"><img class="brand-logo" src="assets/logo.svg" width="30" height="30" alt=""> Finance Automation</a>
+    <a class="brand" href="./"><img class="brand-logo" src="assets/logo.svg" width="30" height="30" alt=""> Money Ledger</a>
     <nav class="nav" aria-label="Main">
+      <a href="#try">Try it</a>
+      <a href="#demo">Video</a>
       <a href="#features">Features</a>
       <a href="#offline">Offline queue</a>
       <a href="#privacy">Privacy</a>
@@ -33,12 +35,12 @@
     <div>
       <span class="eyebrow">Closed beta for Android</span>
       <h1>Log every payment without typing a thing.</h1>
-      <p class="lead">Finance Automation reads your UPI and bank payment alerts on your phone, asks you to pick a category in one tap, and writes the entry to a Google Sheet that only you own.</p>
+      <p class="lead">Money Ledger reads your UPI and bank payment alerts on your phone, asks you to pick a category in one tap, and writes the entry to a Google Sheet that only you own.</p>
       <div class="actions">
-        <a class="btn btn-primary" href="https://github.com/anujkdotexe/Finance-Automation-Android">View the source on GitHub</a>
-        <a class="btn btn-outline" href="privacy/">Read the privacy policy</a>
+        <a class="btn btn-primary" href="https://github.com/anujkdotexe/Finance-Automation-Android/releases/latest">Download the beta APK</a>
+        <a class="btn btn-outline" href="https://github.com/anujkdotexe/Finance-Automation-Android">View the source on GitHub</a>
       </div>
-      <p class="hero-note">Open source under the MIT License. The beta is by invitation. Open an issue on GitHub to ask for access.</p>
+      <p class="hero-note">For Android 9 and newer. Google sign in works only for invited testers during the beta, so <a href="https://github.com/anujkdotexe/Finance-Automation-Android/issues">ask for access</a> first.</p>
     </div>
     <div class="phones" aria-label="The app on a phone">
       <figure class="phone first">
@@ -48,6 +50,43 @@
         <img src="assets/app-needs-review.png" width="1080" height="2270" alt="The Needs Review screen showing a calm all caught up message.">
       </figure>
     </div>
+  </div>
+</section>
+
+<section id="try" class="band">
+  <div class="wrap try">
+    <div>
+      <h2>Try it in your browser</h2>
+      <p class="section-head">This is a small demo of the app's daily flow, not the Android app itself. All names and amounts are made up, there is no sign in, and nothing is saved or sent.</p>
+      <ul>
+        <li>Send a sample payment alert, then pick a category.</li>
+        <li>Split a bill and watch what friends owe you.</li>
+        <li>Choose Later to see it wait in Needs Review.</li>
+        <li>Go offline, add an expense, then come back online.</li>
+      </ul>
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="demo-pay">Send a payment alert</button>
+        <button type="button" class="btn btn-outline" id="demo-offline" aria-pressed="false">Go offline</button>
+        <button type="button" class="btn btn-outline" id="demo-reset">Reset</button>
+      </div>
+    </div>
+    <div class="d-phone">
+      <div class="d-screen" id="demo-screen">
+        <noscript><p class="d-empty">The demo needs JavaScript.</p></noscript>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="demo">
+  <div class="wrap">
+    <div class="section-head">
+      <h2>See it work</h2>
+      <p>From a payment alert to a row in your sheet.</p>
+    </div>
+    <!-- When the video is recorded, save it as assets/demo.mp4 and replace this box with:
+         <video class="demo" controls playsinline preload="metadata" src="assets/demo.mp4"></video> -->
+    <div class="demo demo-empty">Demo video coming soon</div>
   </div>
 </section>
 
@@ -160,7 +199,7 @@
 
 <footer class="site-footer">
   <div class="wrap">
-    <span>Finance Automation. Open source under the MIT License.</span>
+    <span>Money Ledger. Open source under the MIT License.</span>
     <nav aria-label="Footer">
       <a href="privacy/">Privacy policy</a>
       <a href="https://github.com/anujkdotexe/Finance-Automation-Android">GitHub</a>
@@ -169,5 +208,6 @@
   </div>
 </footer>
 
+<script src="assets/demo.js"></script>
 </body>
 </html>

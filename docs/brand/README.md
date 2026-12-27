@@ -1,4 +1,4 @@
-# Finance Automation logo and icon kit
+# Money Ledger logo and icon kit
 
 Concept: one rupee glyph whose tail turns into a check mark, meaning "the expense is logged". Flat shapes, no gradients, no text. Teal background `#006874`, white glyph, light cyan `#72D6E4` for the check arm.
 

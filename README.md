@@ -1,6 +1,6 @@
-# Finance Automation Android
+# Money Ledger
 
-Finance Automation Android is the native Android companion and standalone client for the Finance Automation ecosystem. It eliminates manual expense logging friction on Android by combining real-time UPI and banking notification interception with an interactive, 1-tap categorization Bottom Sheet and automated Google Drive and Google Sheets synchronization. All transactions logged follow the master sheet schema (29 visible columns plus three hidden id columns, A to AF) and the net burn accounting rules established in the ecosystem specification.
+Money Ledger (formerly Finance Automation) is the native Android companion and standalone client for the Finance Automation ecosystem. It eliminates manual expense logging friction on Android by combining real-time UPI and banking notification interception with an interactive, 1-tap categorization Bottom Sheet and automated Google Drive and Google Sheets synchronization. All transactions logged follow the master sheet schema (29 visible columns plus three hidden id columns, A to AF) and the net burn accounting rules established in the ecosystem specification.
 
 ---
 

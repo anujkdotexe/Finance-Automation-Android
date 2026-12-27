@@ -87,7 +87,7 @@ object CompatibilityReportBuilder {
 
     fun buildMarkdown(data: CompatibilityReportData): String {
         val sb = StringBuilder()
-        sb.appendLine("# Finance Automation - Compatibility Report")
+        sb.appendLine("# Money Ledger - Compatibility Report")
         sb.appendLine()
 
         // 1. Device Header
