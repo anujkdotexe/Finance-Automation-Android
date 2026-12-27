@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Finance Automation</string>
+    <string name="app_name">Money Ledger</string>
     <string name="storage_unavailable_title">Storage unavailable</string>
     <string name="storage_unavailable_body">The secure storage on this phone is not ready, so nothing can be saved right now. Nothing was lost. Try again in a moment.</string>
     <string name="storage_unavailable_retry">Try again</string>
@@ -485,7 +485,7 @@
     <string name="trip_total_spend_label">Total spend</string>
 
     <!-- About Screen (U12) -->
-    <string name="about_app_name">Finance Automation</string>
+    <string name="about_app_name">Money Ledger</string>
     <string name="about_version_label">Version %1$s (Build %2$d)</string>
     <string name="about_engine_active">On-device engine active</string>
     <string name="about_capture_off">Capture off</string>
@@ -501,12 +501,12 @@
     <string name="about_metric_storage_sub">Google Sheets target</string>
     <string name="about_link_privacy">Privacy policy</string>
     <string name="about_link_licences">Open source licences</string>
-    <string name="about_footer">Built for local-first Android finance automation with Google Sheets.</string>
+    <string name="about_footer">Built for Android expense tracking that stays local, with Google Sheets.</string>
 
     <!-- Privacy Policy Screen -->
     <string name="privacy_title">Privacy policy</string>
     <string name="privacy_section_data_title">Your data stays yours</string>
-    <string name="privacy_section_data_desc">Finance Automation operates strictly local-first. All financial notifications are parsed entirely on your device. Transaction records are written directly to your private Google Sheets spreadsheet and never pass through any third-party backend servers.</string>
+    <string name="privacy_section_data_desc">Money Ledger operates strictly local-first. All financial notifications are parsed entirely on your device. Transaction records are written directly to your private Google Sheets spreadsheet and never pass through any third-party backend servers.</string>
     <string name="privacy_section_notifications_title">Notification interception</string>
     <string name="privacy_section_notifications_desc">The notification listener filters incoming alerts using a built-in registry of 13 verified payment apps (including Google Pay, PhonePe, Paytm, BHIM, Supermoney, Amazon Pay, CRED, Navi) and 3 system SMS packages (debit alerts accepted only from verified bank-style sender IDs). For chat apps carrying payments (WhatsApp and WhatsApp Business), only notifications specifically categorized by the system as payment channels are read; all personal messages, groups, calls, media, OTPs, and other chat apps (Telegram, Signal) are strictly rejected without reading their text.</string>
     <string name="privacy_section_diagnostics_title">Opt-in diagnostics</string>
@@ -593,9 +593,9 @@
     <string name="pref_hide_preview_title">Hide app preview in recent apps</string>
     <string name="pref_hide_preview_desc">Blocks screenshots and blanks the app in the recent apps list</string>
     <string name="pref_app_lock_unavailable">Set up a screen lock or fingerprint in your phone settings first, then turn on app lock.</string>
-    <string name="app_lock_prompt_title">Unlock Finance Automation</string>
+    <string name="app_lock_prompt_title">Unlock Money Ledger</string>
     <string name="app_lock_prompt_enable_title">Turn on app lock</string>
-    <string name="app_lock_title">Finance Automation is locked</string>
+    <string name="app_lock_title">Money Ledger is locked</string>
     <string name="app_lock_message">Unlock to see your spending.</string>
     <string name="app_lock_unlock">Unlock</string>
 

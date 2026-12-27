@@ -116,7 +116,7 @@ internal fun launchEmailIntent(
     try {
         val intent = Intent(Intent.ACTION_SENDTO).apply {
             data = Uri.parse("mailto:$email")
-            putExtra(Intent.EXTRA_SUBJECT, "Finance Automation Feedback")
+            putExtra(Intent.EXTRA_SUBJECT, "Money Ledger Feedback")
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
         }
         startActivity(intent)

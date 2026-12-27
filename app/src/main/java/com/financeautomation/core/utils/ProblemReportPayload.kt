@@ -58,7 +58,7 @@ data class ProblemReportPayload(
      */
     fun toPlainText(): String {
         val sb = StringBuilder()
-        sb.appendLine("Finance Automation Problem Report")
+        sb.appendLine("Money Ledger Problem Report")
         sb.appendLine("--------------------------------")
         sb.appendLine("Schema Version: $schemaVersion")
         sb.appendLine("App Version: $appVersion ($versionCode)")

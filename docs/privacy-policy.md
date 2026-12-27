@@ -1,8 +1,8 @@
-# Privacy Policy for Finance Automation
+# Privacy Policy for Money Ledger
 
 Last updated: November 2026
 
-Finance Automation is built on a local-first architecture. We believe your financial data belongs exclusively to you. This Privacy Policy details how data is handled by the application.
+Money Ledger is built on a local-first architecture. We believe your financial data belongs exclusively to you. This Privacy Policy details how data is handled by the application.
 
 ---
 
